@@ -1,0 +1,1 @@
+export { CuarentaView } from './CuarentaView';
