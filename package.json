@@ -1,5 +1,5 @@
 {
-  "name": "cuarenta",
+  "name": "@mantequilla-soft/cuarenta",
   "version": "0.1.0",
   "description": "Native game library (SpriteKit/Android) for Snapie",
   "main": "./lib/module/index.js",
@@ -46,16 +46,17 @@
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/josemena79/cuarenta.git"
+    "url": "git+https://github.com/Mantequilla-Soft/cuarenta.git"
   },
   "author": "Jose Mena <josemena79@gmail.com> (https://github.com/josemena79)",
   "license": "MIT",
   "bugs": {
-    "url": "https://github.com/josemena79/cuarenta/issues"
+    "url": "https://github.com/Mantequilla-Soft/cuarenta/issues"
   },
-  "homepage": "https://github.com/josemena79/cuarenta#readme",
+  "homepage": "https://github.com/Mantequilla-Soft/cuarenta#readme",
   "publishConfig": {
-    "registry": "https://registry.npmjs.org/"
+    "registry": "https://npm.pkg.github.com",
+    "access": "public"
   },
   "devDependencies": {
     "@eslint/compat": "^2.1.0",

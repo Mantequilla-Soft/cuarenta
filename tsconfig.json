@@ -2,7 +2,7 @@
   "compilerOptions": {
     "rootDir": ".",
     "paths": {
-      "cuarenta": ["./src/index"]
+      "@mantequilla-soft/cuarenta": ["./src/index"]
     },
     "allowUnreachableCode": false,
     "allowUnusedLabels": false,
