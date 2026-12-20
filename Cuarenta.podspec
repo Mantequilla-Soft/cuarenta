@@ -17,5 +17,11 @@ Pod::Spec.new do |s|
   s.private_header_files = "ios/**/*.h"
   s.frameworks = "SpriteKit"
 
+  # Kenney CC0 card art (+ its License.txt) ships as a resource bundle so it
+  # lands in the host app regardless of static/dynamic linkage.
+  s.resource_bundles = {
+    "CuarentaCards" => ["ios/Resources/Cards/*.{png,txt}"]
+  }
+
   install_modules_dependencies(s)
 end
