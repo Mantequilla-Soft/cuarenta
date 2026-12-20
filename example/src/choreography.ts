@@ -1,0 +1,308 @@
+import type { Side, SnapshotEvent } from '@mantequilla-soft/cuarenta';
+import { type SpriteTarget, planChange } from './spritePlan';
+
+/**
+ * Choreography: turn "what happened" (snapshot events) into timed sprite operations.
+ * Pure data in, pure data out: no Reanimated, no Skia. A Phase is a set of operations that run
+ * in parallel; phases run one after another.
+ */
+
+export interface Pt {
+  x: number;
+  y: number;
+}
+
+export interface SpriteState extends Pt {
+  opacity: number;
+}
+
+export type Ease = 'in' | 'out' | 'inOut';
+
+export interface Op {
+  id: string;
+  /** Jump here first (instantly), then tween to the target values. */
+  from?: { x: number; y: number; opacity?: number; flip?: number };
+  x?: number;
+  y?: number;
+  opacity?: number;
+  /** 0 = back showing, 1 = face showing; the card squashes through the edge in between. */
+  flip?: number;
+  /** Scale up to this value and back again over `ms`. */
+  pulse?: number;
+  ms: number;
+  delay?: number;
+  ease?: Ease;
+}
+
+export interface Phase {
+  ops: Op[];
+  /** Shown as a flourish when the phase starts. */
+  banner?: string;
+  /** Length of the phase: the end of its longest op. */
+  ms: number;
+}
+
+export interface Geometry {
+  deck: Pt;
+  pile: Record<Side, Pt>;
+}
+
+export interface PlanInput {
+  events: SnapshotEvent[];
+  /** Where sprites are (or will be, once queued animations finish) before this update. */
+  prev: ReadonlyMap<string, SpriteState>;
+  /** Where every on-screen sprite should be afterwards. */
+  next: readonly SpriteTarget[];
+  geo: Geometry;
+  /** False snaps everything into place with no animation (resize, missed updates). */
+  animate: boolean;
+}
+
+export const TIMING = {
+  play: 360,
+  pause: 240,
+  sweep: 380,
+  sweepStagger: 45,
+  deal: 320,
+  dealStagger: 70,
+  fade: 180,
+  settle: 280,
+} as const;
+
+/** Sprites that are scenery (deck and piles) rather than cards in play. */
+const STATIC = /^(deck|pile)/;
+const ANON_OPP = /^opp\d+$/;
+const FACE = (id: string) => !/^(opp|deck|pile)/.test(id);
+
+const phaseOf = (ops: Op[], banner?: string): Phase => ({
+  ops,
+  ...(banner ? { banner } : {}),
+  ms: ops.reduce((m, o) => Math.max(m, (o.delay ?? 0) + o.ms), 0),
+});
+
+const differs = (a: SpriteState | undefined, t: SpriteTarget) =>
+  !a ||
+  Math.abs(a.x - t.x) > 0.5 ||
+  Math.abs(a.y - t.y) > 0.5 ||
+  Math.abs(a.opacity - t.opacity) > 0.01;
+
+const bannerText = (e: Extract<SnapshotEvent, { type: 'caida' | 'limpia' }>) =>
+  `${e.by === 'opp' ? 'Opponent · ' : ''}${e.type === 'caida' ? 'Caída' : 'Limpia'} +${e.points}`;
+
+export function planChoreography(input: PlanInput): Phase[] {
+  const { events, prev, next, geo, animate } = input;
+  const sim = new Map<string, SpriteState>(prev);
+  const phases: Phase[] = [];
+
+  const record = (ops: Op[]) => {
+    for (const o of ops) {
+      const cur = sim.get(o.id);
+      sim.set(o.id, {
+        x: o.x ?? o.from?.x ?? cur?.x ?? 0,
+        y: o.y ?? o.from?.y ?? cur?.y ?? 0,
+        opacity: o.opacity ?? o.from?.opacity ?? cur?.opacity ?? 0,
+      });
+    }
+  };
+  const push = (ops: Op[], banner?: string) => {
+    phases.push(phaseOf(ops, banner));
+    record(ops);
+  };
+
+  if (!animate) {
+    const ops: Op[] = next.map((t) => ({
+      id: t.id,
+      x: t.x,
+      y: t.y,
+      opacity: t.opacity,
+      ms: 0,
+    }));
+    const wanted = new Set(next.map((t) => t.id));
+    for (const [id, s] of prev) {
+      if (!wanted.has(id) && s.opacity > 0) ops.push({ id, opacity: 0, ms: 0 });
+    }
+    return [phaseOf(ops)];
+  }
+
+  const nextIds = new Set(next.map((t) => t.id));
+  const targetOf = new Map(next.map((t) => [t.id, t]));
+
+  // Where an opponent card leaves from: the anonymous back that is going away.
+  const removedOpp = [...prev.keys()]
+    .filter((id) => ANON_OPP.test(id) && !nextIds.has(id))
+    .sort();
+  const oppOrigin = (): Pt => {
+    const id = removedOpp[removedOpp.length - 1];
+    return (id && prev.get(id)) || geo.deck;
+  };
+
+  const consumed = new Set<number>();
+  events.forEach((e, i) => {
+    if (consumed.has(i)) return;
+
+    if (e.type === 'drop') {
+      const t = targetOf.get(e.card);
+      if (!t) return;
+      const op: Op =
+        e.by === 'opp'
+          ? {
+              id: e.card,
+              from: { ...oppOrigin(), opacity: 1, flip: 0 },
+              x: t.x,
+              y: t.y,
+              opacity: t.opacity,
+              flip: 1,
+              ms: TIMING.play,
+            }
+          : { id: e.card, x: t.x, y: t.y, opacity: t.opacity, ms: TIMING.play };
+      push([op]);
+    }
+
+    if (e.type === 'soplo') {
+      const pile = geo.pile[e.by];
+      push(
+        e.cards.map((id, k): Op => ({
+          id,
+          x: pile.x,
+          y: pile.y,
+          opacity: 0,
+          ms: TIMING.sweep,
+          delay: k * TIMING.sweepStagger,
+          ease: 'in',
+        })),
+        `${e.by === 'opp' ? 'Opponent · ' : ''}Soplo!`
+      );
+    }
+
+    if (e.type === 'capture') {
+      const flourish = events
+        .map((ev, j) => ({ ev, j }))
+        .filter(
+          (
+            x
+          ): x is {
+            ev: Extract<SnapshotEvent, { type: 'caida' | 'limpia' }>;
+            j: number;
+          } => x.j > i && (x.ev.type === 'caida' || x.ev.type === 'limpia')
+        );
+      flourish.forEach((x) => consumed.add(x.j));
+      const banner =
+        flourish.map((x) => bannerText(x.ev)).join(' · ') || undefined;
+
+      const first = e.captured.map((id) => sim.get(id)).find(Boolean);
+      const landing: Pt = first
+        ? { x: first.x + 14, y: first.y + 10 }
+        : geo.deck;
+
+      // 1. the played card goes to the cards it takes
+      push([
+        e.by === 'opp'
+          ? {
+              id: e.card,
+              from: { ...oppOrigin(), opacity: 1, flip: 0 },
+              ...landing,
+              opacity: 1,
+              flip: 1,
+              ms: TIMING.play,
+            }
+          : { id: e.card, ...landing, opacity: 1, ms: TIMING.play },
+      ]);
+      // 2. a beat, with a pop when it scored
+      push(
+        [{ id: e.card, pulse: banner ? 1.25 : 1.1, ms: TIMING.pause }],
+        banner
+      );
+      // 3. everything sweeps to the capturer's pile
+      const pile = geo.pile[e.by];
+      push(
+        [e.card, ...e.captured].map((id, k): Op => ({
+          id,
+          x: pile.x,
+          y: pile.y,
+          opacity: 0,
+          ms: TIMING.sweep,
+          delay: k * TIMING.sweepStagger,
+          ease: 'in',
+        }))
+      );
+    }
+  });
+
+  // Settle: everything that is still in the wrong place moves, enters or leaves.
+  const active = new Set(
+    [...sim].filter(([, s]) => s.opacity > 0).map(([id]) => id)
+  );
+  const change = planChange(active, next);
+  const dealing = events.some((e) => e.type === 'deal');
+  const dealIds = dealing ? change.enter.filter((t) => !STATIC.test(t.id)) : [];
+  const dealSet = new Set(dealIds.map((t) => t.id));
+
+  const settle: Op[] = [];
+  for (const t of change.move) {
+    if (differs(sim.get(t.id), t)) {
+      settle.push({
+        id: t.id,
+        x: t.x,
+        y: t.y,
+        opacity: t.opacity,
+        ms: TIMING.settle,
+      });
+    }
+  }
+  for (const t of change.enter) {
+    if (dealSet.has(t.id)) continue;
+    settle.push({
+      id: t.id,
+      from: { x: t.x, y: t.y, opacity: 0 },
+      opacity: t.opacity,
+      ms: TIMING.fade,
+    });
+  }
+  for (const id of change.exit)
+    settle.push({ id, opacity: 0, ms: TIMING.fade });
+
+  if (settle.length > 0) {
+    const last = phases[phases.length - 1];
+    if (last) {
+      last.ops.push(...settle); // runs in parallel with the last move
+      last.ms = phaseOf(last.ops).ms;
+      record(settle);
+    } else {
+      push(settle);
+    }
+  }
+
+  if (dealIds.length > 0) {
+    push(
+      dealIds.map((t, k): Op => ({
+        id: t.id,
+        from: { ...geo.deck, opacity: 1, flip: 0 },
+        x: t.x,
+        y: t.y,
+        opacity: t.opacity,
+        ...(FACE(t.id) ? { flip: 1 } : {}),
+        ms: TIMING.deal,
+        delay: k * TIMING.dealStagger,
+      }))
+    );
+  }
+
+  for (const e of events) {
+    if (e.type === 'blocked')
+      push([], `${e.by === 'opp' ? 'Opponent · ' : ''}On 38: no points`);
+    if (e.type === 'roundEnd') push([], 'Round over');
+    if (e.type === 'gameOver')
+      push([], e.winner === 'me' ? 'You win!' : 'Opponent wins');
+  }
+
+  return phases;
+}
+
+/** The sprite states once a plan has run: exactly the targets, nothing else visible. */
+export function statesFromTargets(
+  targets: readonly SpriteTarget[]
+): Map<string, SpriteState> {
+  return new Map(
+    targets.map((t) => [t.id, { x: t.x, y: t.y, opacity: t.opacity }])
+  );
+}
