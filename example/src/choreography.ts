@@ -287,13 +287,20 @@ export function planChoreography(input: PlanInput): Phase[] {
     );
   }
 
-  for (const e of events) {
+  events.forEach((e, i) => {
+    if (e.type === 'ronda')
+      push([], `${e.by === 'opp' ? 'Opponent · ' : ''}Ronda +${e.points}`);
+    // A limpia that no capture claimed: the soplo that swept the table.
+    if (e.type === 'limpia' && !consumed.has(i))
+      push([], `${e.by === 'opp' ? 'Opponent · ' : ''}Limpia +${e.points}`);
+    if (e.type === 'rondaCaida')
+      push([], `${e.by === 'opp' ? 'Opponent · ' : ''}Caída on a ronda!`);
     if (e.type === 'blocked')
       push([], `${e.by === 'opp' ? 'Opponent · ' : ''}On 38: no points`);
     if (e.type === 'roundEnd') push([], 'Round over');
     if (e.type === 'gameOver')
       push([], e.winner === 'me' ? 'You win!' : 'Opponent wins');
-  }
+  });
 
   return phases;
 }

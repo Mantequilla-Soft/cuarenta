@@ -75,6 +75,12 @@ function describe(events: SnapshotEvent[]): string {
       case 'limpia':
         parts.push(`${who(e.by)}: limpia +${e.points}`);
         break;
+      case 'ronda':
+        parts.push(`${who(e.by)}: ronda +${e.points}`);
+        break;
+      case 'rondaCaida':
+        parts.push(`${who(e.by)}: caída on a ronda, game over`);
+        break;
       case 'roundEnd':
         parts.push(`Round over (${e.cardCounts.me}–${e.cardCounts.opp} cards)`);
         break;
@@ -447,15 +453,23 @@ export default function SkiaRenderer({
             ? 'Loading…'
             : over
               ? 'Round finished'
-              : mine
-                ? 'Your turn'
-                : 'Opponent is thinking…'}
+              : `${mine ? 'Your turn' : 'Opponent is thinking…'}${
+                  snapshot.rondaCalled?.opp ? ' · Opponent has a ronda' : ''
+                }`}
         </Text>
         <Text style={styles.events} numberOfLines={2}>
           {hint || (snapshot ? describe(snapshot.events) : '')}
         </Text>
         {/* A fixed-height row, so the button appearing never resizes the canvas. */}
         <View style={styles.soploRow}>
+          {mine && !busy && snapshot?.ronda && (
+            <Pressable
+              style={styles.ronda}
+              onPress={() => onGameEvent({ type: 'ronda' })}
+            >
+              <Text style={styles.soploText}>Ronda! +2</Text>
+            </Pressable>
+          )}
           {soploCards.length > 0 && (
             <Pressable
               style={styles.soplo}
@@ -539,7 +553,19 @@ const styles = StyleSheet.create({
   meta: { color: '#555', marginTop: 2 },
   status: { marginTop: 4, fontWeight: '600' },
   events: { color: '#555', minHeight: 34, marginTop: 2 },
-  soploRow: { height: 44, justifyContent: 'center' },
+  soploRow: {
+    height: 44,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  ronda: {
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 8,
+    backgroundColor: '#6fd1ff',
+  },
   soplo: {
     alignSelf: 'flex-start',
     paddingHorizontal: 14,

@@ -262,6 +262,37 @@ describe('soplo', () => {
   });
 });
 
+describe('ronda and soplo limpia banners', () => {
+  const banners = (events: SnapshotEvent[]) =>
+    plan(events, [], [])
+      .map((p) => p.banner)
+      .filter(Boolean);
+  it('a ronda announcement is a banner, naming the opponent when it is theirs', () => {
+    expect(banners([{ type: 'ronda', by: 'me', points: 2 }])).toEqual([
+      'Ronda +2',
+    ]);
+    expect(banners([{ type: 'ronda', by: 'opp', points: 2 }])).toEqual([
+      'Opponent · Ronda +2',
+    ]);
+  });
+  it('a caída on a ronda announces the end of the game', () => {
+    expect(
+      banners([
+        { type: 'rondaCaida', by: 'me' },
+        { type: 'gameOver', winner: 'me' },
+      ])
+    ).toEqual(['Caída on a ronda!', 'You win!']);
+  });
+  it('a limpia with no capture (the soplo swept the table) still gets its banner', () => {
+    expect(
+      banners([
+        { type: 'soplo', by: 'me', cards: [] },
+        { type: 'limpia', by: 'me', points: 2 },
+      ])
+    ).toContain('Limpia +2');
+  });
+});
+
 describe('edge cases', () => {
   const next = [t('clubs_A', 100, 560), t('hearts_5', 200, 300)];
   it('animate:false snaps everything in one instant phase and hides leftovers', () => {

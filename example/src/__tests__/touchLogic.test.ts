@@ -39,6 +39,8 @@ function snapshot(over: Partial<Snapshot> = {}): Snapshot {
     captured: { me: 0, opp: 0 },
     scores: { me: 0, opp: 0 },
     soplo: [],
+    ronda: false,
+    rondaCalled: { me: false, opp: false },
     events: [],
     ...over,
   };
