@@ -14,7 +14,7 @@ not explicitly specified and should be checked.
   - **Sum**: with a numeric card (A=1…7), take 2+ numeric table cards whose values sum to the
     played card. J/Q/K never sum, only pair.
   - **Run (arrastre)**: after a pair or sum, you may also take the table cards of the next
-    ascending ranks above the *played* card, stopping at the first missing rank. You can stop
+    ascending ranks above the _played_ card, stopping at the first missing rank. You can stop
     the run early (take the first k ranks) but cannot skip a rank, and a run needs its base.
   - Otherwise, or if you choose not to capture, the card is dropped on the table. Table ranks
     are therefore not necessarily unique (an equal card may be left lying next to a dropped one).
@@ -26,13 +26,23 @@ not explicitly specified and should be checked.
     alternative they chose between, not a missed card: with a 7 against 3, 4, 7, J, taking
     3+4+J leaves the 7 alone, and taking 7+J leaves the 3 and 4 alone.
   - If the player just dropped the card, every card it could have captured counts.
-  - (assumed) A soplo scores no points, even if it empties the table; claiming makes you the
-    "last capturer" for leftover cards.
-- **Caída** (+2): you pair-capture the card the opponent *just dropped* (it must be among the
+  - A soplo scores no points of its own, but if it empties the table it is a **limpia** (+2),
+    subject to the 38 rule. Claiming makes you the "last capturer" for leftover cards.
+- **Caída** (+2): you pair-capture the card the opponent _just dropped_ (it must be among the
   cards you take). (assumed) Sum captures never score a caída; a caída across a re-deal still
   counts.
 - **Limpia** (+2): your capture empties the table. (assumed) It does not score on the final
   play of the round. A capture can score both caída and limpia (+4).
+- **Ronda** (+2): a player dealt three or four cards of one rank may announce it, only before
+  playing the first card of that deal (a full hand of five), once per deal, and it applies to every
+  deal of a round. Announcing is optional: nothing happens if it is not called. It is free (the
+  turn continues) and may follow a soplo. The opponent is told a ronda was announced, never its
+  rank. (assumed) Four of a kind is worth the same 2 points.
+  - **Caída on a ronda**: if the player who announced a ronda drops a card of that rank and the
+    opponent takes it by caída (a pair capture of the card just dropped), the opponent **wins the
+    game outright**. Automatic, no call needed (assumed). It works even for a player on 38, being
+    a caída. It needs the announcement: an unannounced ronda is an ordinary caída (+2).
+  - The 38 rule applies: announcing on 38 scores nothing; from 39 the +2 wins the game.
 - **Round end**: after the 40th card is played, (assumed) leftover table cards go to the
   last player who captured. A player with more than 20 captured cards scores 6; with exactly
   20 each, no card points.

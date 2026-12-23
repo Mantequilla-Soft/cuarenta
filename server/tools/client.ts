@@ -89,6 +89,7 @@ function describeGame(g: Json): string {
   if (g.status === 'active') {
     lines.push(g.yourTurn ? '>> YOUR TURN' : '   waiting for them');
     if (s.soplo.length) lines.push(`   soplo available: ${names(s.soplo)}`);
+    if (s.ronda) lines.push('   ronda available: announce it before playing');
     if (g.deadline)
       lines.push(`   move due by ${new Date(g.deadline).toISOString()}`);
   }
@@ -98,6 +99,7 @@ function describeGame(g: Json): string {
 /** Bigger captures first; claims any soplo. Works from nothing but the player's own snapshot. */
 function choose(snap: Json): Json {
   if (snap.soplo.length > 0) return { soplo: true };
+  if (snap.ronda) return { ronda: true };
   let best: Json = {};
   let size = -1;
   for (const c of snap.hand) {
@@ -138,7 +140,9 @@ async function bot(user: string, only?: string) {
       const what =
         'soplo' in action
           ? 'claimed a soplo'
-          : `played ${action.card}${action.take ? ` taking ${names(action.take)}` : ''}`;
+          : 'ronda' in action
+            ? 'announced a ronda'
+            : `played ${action.card}${action.take ? ` taking ${names(action.take)}` : ''}`;
       console.log(
         `${user} ${what} -> ${r.status}${r.status === 200 ? '' : ' ' + JSON.stringify(r.json)}`
       );
@@ -190,6 +194,18 @@ async function main() {
       const r = await call('POST', `/games/${b}/actions`, await login(a), {
         card,
         ...(take.length ? { take } : {}),
+      });
+      console.log(
+        r.status === 200
+          ? describeGame(r.json)
+          : `${r.status} ${JSON.stringify(r.json)}`
+      );
+      break;
+    }
+    case 'ronda': {
+      if (!a || !b) throw new Error('usage: ronda <account> <gameId>');
+      const r = await call('POST', `/games/${b}/actions`, await login(a), {
+        ronda: true,
       });
       console.log(
         r.status === 200
@@ -284,7 +300,7 @@ async function main() {
       break;
     default:
       console.log(
-        `commands: new, list, show, play, soplo, bot, token, lobby, seek, cancel-seek, challenge, accept, decline, code, join  (see the top of server/tools/client.ts)`
+        `commands: new, list, show, play, soplo, ronda, bot, token, lobby, seek, cancel-seek, challenge, accept, decline, code, join  (see the top of server/tools/client.ts)`
       );
   }
 }

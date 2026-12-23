@@ -29,6 +29,8 @@ const snap = (seq: number, extra: Partial<Snapshot> = {}): Snapshot => ({
   captured: { me: 0, opp: 0 },
   scores: { me: 0, opp: 0 },
   soplo: [],
+  ronda: false,
+  rondaCalled: { me: false, opp: false },
   events: [{ type: 'deal' }],
   ...extra,
 });
@@ -84,6 +86,12 @@ function fakeServer(initial: number, turnMine = true) {
     },
     async soplo() {
       s.calls.push('soplo');
+      maybeFail();
+      s.snaps.push(snap(s.snaps.length));
+      return view();
+    },
+    async ronda() {
+      s.calls.push('ronda');
       maybeFail();
       s.snaps.push(snap(s.snaps.length));
       return view();
@@ -182,6 +190,16 @@ describe('RemoteGameController', () => {
     c.onGameEvent({ type: 'soplo' });
     await flush();
     expect(s.calls).toContain('soplo');
+    c.stop();
+  });
+
+  it('a ronda announcement goes to the server', async () => {
+    const { s, api } = fakeServer(1);
+    const c = make(api);
+    await c.start();
+    c.onGameEvent({ type: 'ronda' });
+    await flush();
+    expect(s.calls).toContain('ronda');
     c.stop();
   });
 

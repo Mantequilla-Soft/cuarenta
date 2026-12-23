@@ -4,6 +4,7 @@ import {
   type RoundEvent,
   type RoundState,
   type Seat,
+  canRonda,
   legalMoves,
 } from './round';
 
@@ -41,6 +42,10 @@ export interface PlayerView {
   legalMoves: Move[];
   /** Table cards I may claim with a soplo right now (my turn only). */
   soplo: Card[];
+  /** I hold a ronda and may announce it now. */
+  ronda: boolean;
+  /** Who has announced a ronda in this deal. The rank is never shown. */
+  rondaCalled: Record<Side, boolean>;
 }
 
 export function toPlayerView(state: RoundState, seat: Seat): PlayerView {
@@ -70,6 +75,11 @@ export function toPlayerView(state: RoundState, seat: Seat): PlayerView {
       : null,
     legalMoves: state.current === seat ? legalMoves(state) : [],
     soplo: state.current === seat ? state.soplo.slice() : [],
+    ronda: state.current === seat && canRonda(state),
+    rondaCalled: {
+      me: state.ronda[seat] !== null,
+      opp: state.ronda[opp] !== null,
+    },
   };
 }
 
@@ -96,6 +106,9 @@ export type SnapshotEvent =
   | { type: 'soplo'; by: Side; cards: string[] }
   | { type: 'caida'; by: Side; points: number }
   | { type: 'limpia'; by: Side; points: number }
+  | { type: 'ronda'; by: Side; points: number }
+  /** `by` took a card of the other side's announced ronda by caída and wins the game. */
+  | { type: 'rondaCaida'; by: Side }
   /** Points not awarded because that side is on 38. */
   | { type: 'blocked'; by: Side; points: number }
   | {
@@ -122,6 +135,10 @@ export interface Snapshot {
   scores: Record<Side, number>;
   /** Table cards I can claim with a soplo now; empty if none. */
   soplo: string[];
+  /** I hold a ronda and may announce it now. */
+  ronda: boolean;
+  /** Who has announced a ronda in this deal (the rank stays secret). */
+  rondaCalled: Record<Side, boolean>;
   /** What just happened, to animate. Empty for a plain re-sync. */
   events: SnapshotEvent[];
 }
@@ -162,6 +179,7 @@ export function toSnapshotEvents(
         };
       case 'caida':
       case 'limpia':
+      case 'ronda':
       case 'blocked':
         return { type: e.type, by: sideOf(e.player, viewer), points: e.points };
       case 'roundEnd':
@@ -174,6 +192,8 @@ export function toSnapshotEvents(
           majorityWinner:
             e.majorityWinner === null ? null : sideOf(e.majorityWinner, viewer),
         };
+      case 'rondaCaida':
+        return { type: 'rondaCaida', by: sideOf(e.player, viewer) };
       case 'gameOver':
         return { type: 'gameOver', winner: sideOf(e.winner, viewer) };
     }
@@ -201,6 +221,8 @@ export function toSnapshot(update: SessionUpdate, viewer: Seat): Snapshot {
     captured: view.captured,
     scores: view.scores,
     soplo: view.soplo.map(cardId),
+    ronda: view.ronda,
+    rondaCalled: view.rondaCalled,
     events: toSnapshotEvents(update.events, viewer),
   };
 }

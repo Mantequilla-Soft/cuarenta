@@ -13,13 +13,18 @@ const asObject = (body: unknown): Record<string, unknown> => {
 
 const CARD = /^(clubs|diamonds|hearts|spades)_(A|[2-7]|J|Q|K)$/;
 
-/** `{ "soplo": true }` or `{ "card": "clubs_7", "take": ["hearts_3"] }`, nothing else. */
+/** `{ "soplo": true }`, `{ "ronda": true }` or `{ "card": "clubs_7", "take": ["hearts_3"] }`, nothing else. */
 export function parseAction(body: unknown): WireAction {
   const o = asObject(body);
   if ('soplo' in o) {
     if (o.soplo !== true || Object.keys(o).length !== 1)
       throw new ServiceError('bad_action', 'not a soplo claim');
     return { soplo: true };
+  }
+  if ('ronda' in o) {
+    if (o.ronda !== true || Object.keys(o).length !== 1)
+      throw new ServiceError('bad_action', 'not a ronda claim');
+    return { ronda: true };
   }
   const { card, take, ...rest } = o;
   if (Object.keys(rest).length > 0)

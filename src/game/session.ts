@@ -2,9 +2,7 @@ import { type Player, abortError } from './player';
 import {
   type NewRoundOptions,
   type RoundState,
-  applyMove,
-  applySoplo,
-  isSoplo,
+  applyAction,
   newRound,
   nextRound,
   other,
@@ -90,10 +88,8 @@ export function createSession(opts: SessionOptions): Session {
         controller.signal
       );
       if (controller.signal.aborted) throw abortError();
-      // A bad action throws IllegalMoveError. A soplo does not end the turn.
-      const result = isSoplo(action)
-        ? applySoplo(state)
-        : applyMove(state, action);
+      // A bad action throws IllegalMoveError. A soplo or ronda claim does not end the turn.
+      const result = applyAction(state, action);
       state = result.state;
       seq += 1;
       publish({ state, events: result.events, seq });

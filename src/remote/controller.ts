@@ -10,6 +10,7 @@ export interface RemoteGameApi {
   updates(id: string, afterSeq?: number): Promise<GameUpdates>;
   play(id: string, move: { card: string; take?: string[] }): Promise<GameView>;
   soplo(id: string): Promise<GameView>;
+  ronda(id: string): Promise<GameView>;
   resign(id: string): Promise<GameView>;
 }
 
@@ -127,10 +128,10 @@ export class RemoteGameController {
     this.schedulePoll();
   }
 
-  /** What the renderer reports: a move, a soplo claim, or an animation finishing. */
+  /** What the renderer reports: a move, a soplo or ronda claim, or an animation finishing. */
   onGameEvent = (e: RendererEvent) => {
     if (e.type === 'animationsDone') return this.animationDone(e.seq);
-    if (e.type !== 'play' && e.type !== 'soplo') return;
+    if (e.type !== 'play' && e.type !== 'soplo' && e.type !== 'ronda') return;
     void this.submit(e);
   };
 
@@ -159,10 +160,12 @@ export class RemoteGameController {
     const done = await this.act(() =>
       e.type === 'soplo'
         ? this.api.soplo(this.id)
-        : this.api.play(this.id, {
-            card: e.type === 'play' ? e.card : '',
-            ...(e.type === 'play' && e.take ? { take: e.take } : {}),
-          })
+        : e.type === 'ronda'
+          ? this.api.ronda(this.id)
+          : this.api.play(this.id, {
+              card: e.type === 'play' ? e.card : '',
+              ...(e.type === 'play' && e.take ? { take: e.take } : {}),
+            })
     );
     if (!done) this.putCardBack();
   }

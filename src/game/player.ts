@@ -2,6 +2,8 @@ import { type Card, sameCard } from './cards';
 import {
   type Action,
   type Move,
+  HARD_SCORE,
+  isRonda,
   isSoplo,
   previewCapture,
   sameMove,
@@ -13,7 +15,7 @@ import type { PlayerView } from './view';
  * know or care whether the decision comes from a person, an algorithm or the network.
  */
 export interface Player {
-  /** A card to play, or a soplo claim (after which the player is asked again). */
+  /** A card to play, or a soplo or ronda claim (after which the player is asked again). */
   choose(view: PlayerView, signal: AbortSignal): Promise<Action>;
 }
 
@@ -63,6 +65,8 @@ export function createHumanPlayer(): HumanPlayer {
       if (!pending) return false;
       if (isSoplo(action)) {
         if (pending.view.soplo.length === 0) return false;
+      } else if (isRonda(action)) {
+        if (!pending.view.ronda) return false;
       } else if (!pending.view.legalMoves.some((m) => sameMove(m, action))) {
         return false;
       }
@@ -138,6 +142,8 @@ export function createComputerPlayer(opts: ComputerOptions = {}): Player {
       }
       // A soplo is free, so the computer always claims one when it is offered.
       if (view.soplo.length > 0) return { soplo: true };
+      // A ronda is worth 2, except on 38 where it scores nothing and only gives the rank away.
+      if (view.ronda && view.scores.me !== HARD_SCORE) return { ronda: true };
       return strategy(view, rng);
     },
   };

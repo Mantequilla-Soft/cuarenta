@@ -14,6 +14,8 @@ export type RendererEvent =
   | ({ type: 'play' } & MoveIds)
   /** The user claimed the missed cards (`snapshot.soplo`). */
   | { type: 'soplo' }
+  /** The user announced a ronda (`snapshot.ronda`). */
+  | { type: 'ronda' }
   /** The renderer finished animating the update with this `seq`. */
   | { type: 'animationsDone'; seq: number };
 

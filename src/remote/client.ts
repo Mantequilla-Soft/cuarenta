@@ -79,6 +79,8 @@ export class CuarentaClient {
     });
   soplo = (id: string) =>
     this.post<GameView>(`/games/${enc(id)}/actions`, { soplo: true });
+  ronda = (id: string) =>
+    this.post<GameView>(`/games/${enc(id)}/actions`, { ronda: true });
   resign = (id: string) => this.post<GameView>(`/games/${enc(id)}/resign`);
 
   // ---- lobby ----

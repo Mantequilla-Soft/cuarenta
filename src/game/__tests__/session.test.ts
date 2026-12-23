@@ -3,6 +3,8 @@ import {
   type Move,
   type Player,
   type SessionUpdate,
+  applyRonda,
+  canRonda,
   createComputerPlayer,
   createHumanPlayer,
   createSession,
@@ -13,6 +15,7 @@ import {
   randomStrategy,
   toPlayerView,
   cardFromId,
+  isRonda,
   isSoplo,
 } from '..';
 
@@ -31,9 +34,17 @@ describe('computer player', () => {
       const s = newRound({ rng: mulberry32(seed) });
       for (const strategy of [greedyStrategy, randomStrategy]) {
         const p = createComputerPlayer({ rng: mulberry32(seed), strategy });
-        const move = (await p.choose(toPlayerView(s, 0), ac.signal)) as Move;
+        let state = s;
+        let action = await p.choose(toPlayerView(state, 0), ac.signal);
+        if (isRonda(action)) {
+          // a ronda is announced first, then the player is asked again for a card
+          expect(canRonda(state)).toBe(true);
+          state = applyRonda(state).state;
+          action = await p.choose(toPlayerView(state, 0), ac.signal);
+        }
+        const move = action as Move;
         expect(isSoplo(move)).toBe(false);
-        expect(legalMoves(s)).toContainEqual(move);
+        expect(legalMoves(state)).toContainEqual(move);
       }
     }
   });
@@ -57,6 +68,8 @@ describe('computer player', () => {
       ] as Move[],
       lastPlay: null,
       soplo: [],
+      ronda: false,
+      rondaCalled: { me: false, opp: false },
     };
     const action = await createComputerPlayer().choose(
       view,

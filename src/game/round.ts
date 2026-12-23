@@ -1,5 +1,6 @@
 import {
   type Card,
+  type Rank,
   RANKS,
   createDeck,
   rankIndex,
@@ -20,6 +21,7 @@ export const HARD_SCORE = 38;
 export const HAND_SIZE = 5;
 export const CAIDA_POINTS = 2;
 export const LIMPIA_POINTS = 2;
+export const RONDA_POINTS = 2;
 export const MAJORITY_POINTS = 6;
 
 export interface Move {
@@ -36,9 +38,18 @@ export interface SoploClaim {
   soplo: true;
 }
 
+/**
+ * Announce a ronda: three or four cards of one rank in the hand just dealt. Only before the
+ * first card of that deal is played. Free, and your turn continues.
+ */
+export interface RondaClaim {
+  ronda: true;
+}
+
 /** What a player can do on their turn. */
-export type Action = Move | SoploClaim;
+export type Action = Move | SoploClaim | RondaClaim;
 export const isSoplo = (a: Action): a is SoploClaim => 'soplo' in a;
+export const isRonda = (a: Action): a is RondaClaim => 'ronda' in a;
 
 export type RoundEvent =
   | { type: 'deal' }
@@ -53,6 +64,9 @@ export type RoundEvent =
   | { type: 'soplo'; player: Seat; cards: Card[] }
   | { type: 'caida'; player: Seat; points: number }
   | { type: 'limpia'; player: Seat; points: number }
+  | { type: 'ronda'; player: Seat; points: number }
+  /** The opponent of an announced ronda took one of its cards by caída: they win the game. */
+  | { type: 'rondaCaida'; player: Seat }
   /** Points the player would have scored but cannot, because they are on 38. */
   | { type: 'blocked'; player: Seat; points: number }
   | {
@@ -82,6 +96,11 @@ export interface RoundState {
    * may claim them with a soplo before playing; playing a card makes the chance expire.
    */
   soplo: Card[];
+  /**
+   * The rank each player announced a ronda of in the current deal, or null. Secret: only the fact
+   * that a ronda was announced is shown to the opponent, never its rank.
+   */
+  ronda: [Rank | null, Rank | null];
   phase: 'playing' | 'roundOver' | 'gameOver';
   winner: Seat | null;
 }
@@ -115,6 +134,7 @@ export function newRound(opts: NewRoundOptions = {}): RoundState {
     lastPlay: null,
     lastCapturer: null,
     soplo: [],
+    ronda: [null, null],
     phase: 'playing',
     winner: null,
   });
@@ -126,7 +146,8 @@ function dealFrom(state: RoundState): RoundState {
     deck.splice(0, HAND_SIZE),
     deck.splice(0, HAND_SIZE),
   ];
-  return { ...state, deck, hands };
+  // A new deal: any ronda announced for the old hands is over.
+  return { ...state, deck, hands, ronda: [null, null] };
 }
 
 export const other = (p: Seat): Seat => (p === 0 ? 1 : 0);
@@ -263,6 +284,21 @@ export function sameMove(a: Move, b: Move): boolean {
 export const canSoplo = (state: RoundState): boolean =>
   state.phase === 'playing' && state.soplo.length > 0;
 
+/** The rank held three or more times in a hand, if any (a hand of five holds at most one). */
+export function rondaRank(hand: Card[]): Rank | null {
+  for (const rank of RANKS) {
+    if (hand.filter((c) => c.rank === rank).length >= 3) return rank;
+  }
+  return null;
+}
+
+/** A ronda can be announced by the player to move, holding a full new hand, once per deal. */
+export const canRonda = (state: RoundState): boolean =>
+  state.phase === 'playing' &&
+  state.hands[state.current].length === HAND_SIZE &&
+  state.ronda[state.current] === null &&
+  rondaRank(state.hands[state.current]) !== null;
+
 export class IllegalMoveError extends Error {}
 
 export function applyMove(
@@ -303,6 +339,7 @@ export function applyMove(
     newHands[0].length === 0 &&
     newHands[1].length === 0;
 
+  let rondaWin = false;
   if (!option) {
     table.push(move.card);
     events.push({ type: 'drop', player, card: move.card });
@@ -330,8 +367,13 @@ export function applyMove(
     // A clean sweep on the very last play of the round does not score.
     const limpia = table.length === 0 && !roundOverAfter;
     const worth = (caida ? CAIDA_POINTS : 0) + (limpia ? LIMPIA_POINTS : 0);
+    // A caída on a card of a ronda the opponent announced wins the game outright. It is a caída,
+    // so it works even for a player on 38.
+    rondaWin = caida && state.ronda[last!.player] === last!.card.rank;
 
-    if (state.scores[player] === HARD_SCORE && (limpia || !caida)) {
+    if (rondaWin) {
+      // the game ends below; no points are needed
+    } else if (state.scores[player] === HARD_SCORE && (limpia || !caida)) {
       // On 38 only a plain caída counts; a limpia (alone or with a caída) scores nothing.
       if (worth > 0) events.push({ type: 'blocked', player, points: worth });
     } else {
@@ -358,6 +400,13 @@ export function applyMove(
     lastPlay: { player, card: move.card, dropped: !option },
     current: other(player),
   };
+
+  if (rondaWin) {
+    events.push({ type: 'rondaCaida', player });
+    events.push({ type: 'gameOver', winner: player });
+    next = { ...next, soplo: [], phase: 'gameOver', winner: player };
+    return { state: next, events };
+  }
 
   next = checkGameOver(next, events);
   if (next.phase !== 'playing') return { state: next, events };
@@ -387,16 +436,65 @@ export function applySoplo(state: RoundState): {
     state.captured[1].slice(),
   ];
   captured[player].push(...cards);
-  return {
-    state: {
+  const table = state.table.filter((t) => !cards.some((c) => sameCard(c, t)));
+  const events: RoundEvent[] = [{ type: 'soplo', player, cards }];
+  const scores: [number, number] = [state.scores[0], state.scores[1]];
+
+  // A soplo that sweeps the table is a limpia. (The claimant still holds the card they are about
+  // to play, so this can never be the last play of the round.) On 38 it is blocked as ever.
+  if (table.length === 0) {
+    if (scores[player] === HARD_SCORE) {
+      events.push({ type: 'blocked', player, points: LIMPIA_POINTS });
+    } else {
+      scores[player] += LIMPIA_POINTS;
+      events.push({ type: 'limpia', player, points: LIMPIA_POINTS });
+    }
+  }
+
+  const next = checkGameOver(
+    {
       ...state,
-      table: state.table.filter((t) => !cards.some((c) => sameCard(c, t))),
+      table,
       captured,
+      scores,
       lastCapturer: player,
       soplo: [],
     },
-    events: [{ type: 'soplo', player, cards }],
-  };
+    events
+  );
+  return { state: next, events };
+}
+
+/** Announce a ronda: +2 (nothing on 38), and the rank is remembered for a caída against it. */
+export function applyRonda(state: RoundState): {
+  state: RoundState;
+  events: RoundEvent[];
+} {
+  if (!canRonda(state)) throw new IllegalMoveError('no ronda to announce');
+  const player = state.current;
+  const rank = rondaRank(state.hands[player])!;
+  const ronda: [Rank | null, Rank | null] = [state.ronda[0], state.ronda[1]];
+  ronda[player] = rank;
+  const scores: [number, number] = [state.scores[0], state.scores[1]];
+  const events: RoundEvent[] = [];
+  if (scores[player] === HARD_SCORE) {
+    events.push({ type: 'blocked', player, points: RONDA_POINTS });
+  } else {
+    scores[player] += RONDA_POINTS;
+    events.push({ type: 'ronda', player, points: RONDA_POINTS });
+  }
+  const next = checkGameOver({ ...state, ronda, scores }, events);
+  return { state: next, events };
+}
+
+/** Apply whatever the player chose: a card, a soplo claim or a ronda announcement. */
+export function applyAction(
+  state: RoundState,
+  action: Action
+): { state: RoundState; events: RoundEvent[] } {
+  if (isSoplo(action)) return applySoplo(state);
+  if (isRonda(action)) return applyRonda(state);
+  return applyMove(state, action);
 }
 
 function checkGameOver(state: RoundState, events: RoundEvent[]): RoundState {

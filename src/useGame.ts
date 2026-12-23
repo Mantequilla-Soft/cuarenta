@@ -79,11 +79,15 @@ export function useGame(options: UseGameOptions = {}) {
   }, [seed, opponent, opponentDelayMs, round]);
 
   const onGameEvent = useCallback((e: RendererEvent) => {
-    if (e.type !== 'play' && e.type !== 'soplo') return;
+    if (e.type !== 'play' && e.type !== 'soplo' && e.type !== 'ronda') return;
     let accepted = false;
     try {
       accepted = humanRef.current.submit(
-        e.type === 'soplo' ? { soplo: true } : moveFromIds(e)
+        e.type === 'soplo'
+          ? { soplo: true }
+          : e.type === 'ronda'
+            ? { ronda: true }
+            : moveFromIds(e)
       );
     } catch {
       accepted = false; // malformed ids

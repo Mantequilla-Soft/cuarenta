@@ -3,9 +3,7 @@ import {
   type Seat,
   type SessionUpdate,
   IllegalMoveError,
-  applyMove,
-  applySoplo,
-  isSoplo,
+  applyAction,
   mulberry32,
   moveFromIds,
   newRound,
@@ -15,7 +13,7 @@ import {
 } from '../../src/game';
 
 /** What a client sends: ids only, so it is plain JSON. */
-export type WireAction = { soplo: true } | MoveIds;
+export type WireAction = { soplo: true } | { ronda: true } | MoveIds;
 
 export interface StoredAction {
   seat: Seat;
@@ -39,6 +37,7 @@ export function roundRng(seed: number, round: number): () => number {
 
 export function toAction(a: WireAction): Action {
   if ('soplo' in a) return { soplo: true };
+  if ('ronda' in a) return { ronda: true };
   return moveFromIds(a);
 }
 
@@ -80,9 +79,7 @@ export class Match {
     if (state.phase !== 'playing')
       throw new IllegalMoveError('the game is over');
     if (state.current !== seat) throw new IllegalMoveError('not your turn');
-    const result = isSoplo(action)
-      ? applySoplo(state)
-      : applyMove(state, action);
+    const result = applyAction(state, action);
     this.push(result.state, result.events);
     this.applied += 1;
     if (result.state.phase === 'roundOver') {

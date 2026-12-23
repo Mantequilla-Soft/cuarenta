@@ -23,13 +23,13 @@ games in SQLite, and logs players in with their Hive posting key.
 
 ## Games (all need `Authorization: Bearer <token>`)
 
-| Call                             | Does                                                                   |
-| -------------------------------- | ---------------------------------------------------------------------- |
-| `GET /games`                     | The caller's games: theirs to move first, finished last.               |
-| `GET /games/:id`                 | One game, as the caller sees it (their hand, never the opponent's).    |
-| `GET /games/:id/updates?after=N` | The snapshots after `seq` N, oldest first, to animate what was missed. |
-| `POST /games/:id/actions`        | `{ "card": "clubs_7", "take": ["hearts_3"] }` or `{ "soplo": true }`.  |
-| `POST /games/:id/resign`         | Concede.                                                               |
+| Call                             | Does                                                                                                                                                                      |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /games`                     | The caller's games: theirs to move first, finished last.                                                                                                                  |
+| `GET /games/:id`                 | One game, as the caller sees it (their hand, never the opponent's).                                                                                                       |
+| `GET /games/:id/updates?after=N` | The snapshots after `seq` N, oldest first, to animate what was missed.                                                                                                    |
+| `POST /games/:id/actions`        | `{ "card": "clubs_7", "take": ["hearts_3"] }`, `{ "soplo": true }` or `{ "ronda": true }` (announce before the first card of a deal if you hold three or more of a rank). |
+| `POST /games/:id/resign`         | Concede.                                                                                                                                                                  |
 
 - Routes are authenticated unless declared `publicRoute`. The dispatcher (`router.ts`) checks the
   token and hands the handler the account; the account is never read from a body or a URL.
