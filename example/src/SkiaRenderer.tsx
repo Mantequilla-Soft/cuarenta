@@ -287,6 +287,9 @@ export default function SkiaRenderer({
   // Marking or unmarking a table card dims or restores it: a plain settle with no events.
   useEffect(() => {
     if (!snapshot || !images || !layout) return;
+    // A card we just played is waiting for the server's answer. Leave it where it was dropped:
+    // settling now would send it back to the hand, and it would then animate from there.
+    if (restoreAfter.current) return;
     const targets = targetsFromLayout(layout, dimmedOf(snapshot, preselected));
     const phases = planChoreography({
       events: [],
