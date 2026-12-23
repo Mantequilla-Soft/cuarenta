@@ -66,17 +66,17 @@ Do not ship that key into a release build.
 Live since 2026-12-23 on a shared server that also runs other services, so touch only Cuarenta's
 own pieces.
 
-| What     | Where                                                                                  |
-| -------- | -------------------------------------------------------------------------------------- |
-| URL      | `https://menosoft.xyz/cuarenta` (`/health` answers `{"ok":true}`)                      |
-| Code     | `/srv/code/cuarenta` (`server/` and `src/game/`; a copy, not a git checkout)           |
+| What     | Where                                                                                    |
+| -------- | ---------------------------------------------------------------------------------------- |
+| URL      | `https://menosoft.xyz/cuarenta` (`/health` answers `{"ok":true}`)                        |
+| Code     | `/srv/code/cuarenta` (`server/` and `src/game/`; a copy, not a git checkout)             |
 | Process  | PM2 app `cuarenta`, under the same user as the other apps (`server/ecosystem.config.js`) |
-| Node     | 24.24.0 from nvm, used by Cuarenta only; the nvm default stays 20                      |
-| Port     | `127.0.0.1:3040`                                                                       |
-| nginx    | `location /cuarenta/` in `/etc/nginx/sites-available/menosoft.xyz`                     |
-| Settings | `/srv/code/cuarenta/server/.env` (mode 600, holds the token secret; never commit it)   |
-| Database | `/srv/code/cuarenta/data/cuarenta.db` (SQLite, WAL mode)                               |
-| Logs     | `pm2 logs cuarenta`; backups log to `data/backup.log`                                  |
+| Node     | 24.24.0 from nvm, used by Cuarenta only; the nvm default stays 20                        |
+| Port     | `127.0.0.1:3040`                                                                         |
+| nginx    | `location /cuarenta/` in `/etc/nginx/sites-available/menosoft.xyz`                       |
+| Settings | `/srv/code/cuarenta/server/.env` (mode 600, holds the token secret; never commit it)     |
+| Database | `/srv/code/cuarenta/data/cuarenta.db` (SQLite, WAL mode)                                 |
+| Logs     | `pm2 logs cuarenta`; backups log to `data/backup.log`                                    |
 
 `.env` sets `CUARENTA_JWT_SECRET`, `CUARENTA_PORT=3040`, `CUARENTA_DB`, `CUARENTA_TRUST_PROXY=1`
 and `NODE_ENV=production`. Dev mode is off.
@@ -106,21 +106,33 @@ pm2 start cuarenta
 
 Goal: play a real game against another account from the example app.
 
-1. **`GameSource` abstraction.** Today `useGame` owns a local `Session` and assumes seat 0. Split
-   it so the renderer is fed by either a local source (the computer opponent, as now) or a remote
-   one, with the same outputs: the current `Snapshot`, the played-card events to animate, round and
-   match results. Keep `useGame` working for local play.
-2. **`useRemoteGame(gameId)`.** Load `GET /games/:id`, send moves with `POST /games/:id/actions`,
-   and catch up with `/updates?after=seq`, feeding snapshots to the existing choreography so a move
-   made while you were away plays out. Handle `409 not_your_turn`, `422 illegal_move` and a
-   finished game (`status: finished`, `winner`, `endReason`). Poll while the game screen is open
-   (every few seconds; slower in the background).
-3. **Login client.** Challenge, sign, verify, cache the token, re-sign near expiry. In the example
-   use dev keys against localhost; in Snapie the signer is Keychain/posting key (don't build that
-   part: expose a `sign(challenge) => signature` callback).
-4. **Screens:** a lobby ("find a match", "challenge a friend", "create / join a code") and "your
-   games" (your turn first). The server returns the ordering in `GET /games`.
-5. Tests for the pure parts (catch-up ordering, token expiry), as with `touchLogic`.
+**Done (library, tested, in `src/remote/` and `src/useRemoteGame.ts`):**
+
+- `CuarentaClient`: the whole API with login handled. You give it `baseUrl`, `username` and
+  `sign(challenge) => hexSignature`; it signs in on first use, re-signs a minute before expiry,
+  shares one login between concurrent calls, and retries once after a 401. Games and lobby calls.
+- `RemoteGameController` (no React): loads a game, polls (4 s, 4x slower on your turn, none once
+  finished), sends moves, and feeds snapshots to the renderer **one at a time** after each
+  `animationsDone`, so moves made while away play out in order. Takes `lastSeenSeq` to replay what
+  you missed. A refused or out-of-turn move puts the dragged card back and reports `error`.
+- `useRemoteGame(client, gameId)` returns `{ snapshot, onGameEvent, game, error, loading, resign,
+refresh }`: the same `snapshot` + `onGameEvent` pair `useGame` gives a renderer, so
+  `SkiaRenderer` works unchanged. Pauses polling in the background and catches up on return.
+
+**To do (example app):**
+
+1. **Sign-in for the example.** `sign()` needs a secp256k1 signature of `sha256(challenge)` in the
+   format `[recovery + 31, r, s]` (see `signMessage` in `server/src/hive.ts`). Against localhost in
+   dev mode use `devPrivateKey(name)`; against the deployed server a real posting key is needed.
+   In Snapie the signer is Keychain, not our code.
+2. **Screens:** a lobby ("find a match", "challenge a friend", "create / join a code") and "your
+   games" (your turn first; `client.games()` already orders them), then a game screen that renders
+   `SkiaRenderer` from `useRemoteGame`, with the opponent, whose turn, the deadline and the result.
+3. **Remember `lastSeenSeq` per game** (AsyncStorage) so reopening a game animates what you missed.
+4. **Poll `client.lobby()` and `client.games()`** on the lobby screen: a random match is
+   discovered by polling, the waiting player is not told.
+5. Between rounds the server deals the next round at once, so there is no "deal next round" button
+   in networked play; the renderer animates the round end and the next deal from the snapshots.
 
 Don't change `src/game` rules without telling the server owner: both run the same engine and a
 mismatch breaks replay.
