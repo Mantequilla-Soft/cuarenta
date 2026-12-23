@@ -210,13 +210,81 @@ async function main() {
       );
       break;
     }
+    case 'lobby': {
+      if (!a) throw new Error('usage: lobby <account>');
+      console.log(
+        JSON.stringify(
+          (await call('GET', '/lobby', await login(a))).json,
+          null,
+          2
+        )
+      );
+      break;
+    }
+    case 'seek': // random matchmaking
+    case 'cancel-seek': {
+      if (!a) throw new Error(`usage: ${cmd} <account>`);
+      const path = cmd === 'seek' ? '/lobby/seek' : '/lobby/seek/cancel';
+      const r = await call('POST', path, await login(a));
+      console.log(
+        r.status,
+        JSON.stringify(
+          r.json.game ? { status: r.json.status, game: r.json.game.id } : r.json
+        )
+      );
+      break;
+    }
+    case 'challenge': {
+      if (!a || !b) throw new Error('usage: challenge <account> <friend>');
+      const r = await call('POST', '/lobby/challenges', await login(a), {
+        to: b,
+      });
+      console.log(
+        r.status,
+        JSON.stringify(
+          r.json.game ? { status: r.json.status, game: r.json.game.id } : r.json
+        )
+      );
+      break;
+    }
+    case 'accept':
+    case 'decline': {
+      if (!a || !b) throw new Error(`usage: ${cmd} <account> <challengeId>`);
+      const r = await call(
+        'POST',
+        `/lobby/challenges/${b}/${cmd}`,
+        await login(a)
+      );
+      console.log(
+        r.status,
+        JSON.stringify(r.json.game ? { game: r.json.game.id } : r.json)
+      );
+      break;
+    }
+    case 'code': {
+      if (!a) throw new Error('usage: code <account>');
+      const r = await call('POST', '/lobby/codes', await login(a));
+      console.log(r.status, JSON.stringify(r.json));
+      break;
+    }
+    case 'join': {
+      if (!a || !b) throw new Error('usage: join <account> <code>');
+      const r = await call('POST', '/lobby/codes/join', await login(a), {
+        code: b,
+      });
+      console.log(
+        r.status,
+        JSON.stringify(r.json.game ? { game: r.json.game.id } : r.json)
+      );
+      break;
+    }
     case 'bot':
       if (!a) throw new Error('usage: bot <account> [gameId]');
       await bot(a, b);
       break;
     default:
       console.log(
-        `commands: new, list, show, play, soplo, bot, token  (see the top of server/tools/client.ts)`
+        `commands: new, list, show, play, soplo, bot, token, lobby, seek, cancel-seek, challenge, accept, decline, code, join  (see the top of server/tools/client.ts)`
       );
   }
 }

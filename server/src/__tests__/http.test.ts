@@ -2,6 +2,8 @@ import { describe, expect, it } from '@jest/globals';
 import { request } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { Authenticator } from '../auth';
+import { LobbyService } from '../lobby';
+import { MemoryOfferStore } from '../offers';
 import { GameService } from '../service';
 import { MemoryStore } from '../store';
 import { type KeyResolver, publicKeyOf, signMessage } from '../hive';
@@ -27,6 +29,7 @@ function setup(limit = 30) {
   const api = createApi({
     auth,
     games,
+    lobby: new LobbyService({ games: games, offers: new MemoryOfferStore() }),
     loginLimiter: new RateLimiter(limit, 60_000, () => clock.t),
   });
   return { api, clock };
@@ -192,9 +195,11 @@ describe('the login routes', () => {
         },
       },
     });
+    const g1 = new GameService({ store: new MemoryStore() });
     const api = createApi({
       auth: down,
-      games: new GameService({ store: new MemoryStore() }),
+      games: g1,
+      lobby: new LobbyService({ games: g1, offers: new MemoryOfferStore() }),
     });
     const c = await api(
       req({
@@ -223,9 +228,11 @@ describe('the login routes', () => {
         throw new TypeError('secret detail');
       },
     } as unknown as Authenticator;
+    const g2 = new GameService({ store: new MemoryStore() });
     const out500 = await createApi({
       auth: broken,
-      games: new GameService({ store: new MemoryStore() }),
+      games: g2,
+      lobby: new LobbyService({ games: g2, offers: new MemoryOfferStore() }),
       log: (l) => logged.push(l),
     })(req({ path: '/me' }));
     expect(out500).toEqual({ status: 500, body: { error: 'internal' } });

@@ -8,6 +8,7 @@ import { AuthError, type Authenticator } from './auth';
 import type { Route } from './router';
 import { buildRoutes } from './routes';
 import { type HttpResponse, createDispatcher, errorResponse } from './router';
+import type { LobbyService } from './lobby';
 import type { GameService } from './service';
 
 export type { HttpRequest, HttpResponse } from './router';
@@ -40,6 +41,7 @@ export class RateLimiter {
 export interface ApiOptions {
   auth: Authenticator;
   games: GameService;
+  lobby: LobbyService;
   /** Applied to the login endpoints, per client address. Default 30 a minute. */
   loginLimiter?: RateLimiter;
   /** Where unexpected errors are reported; the client only ever sees "internal". */
@@ -51,7 +53,7 @@ export interface ApiOptions {
 /** The whole API as a plain function, so it can be tested without a socket. */
 export function createApi(opts: ApiOptions) {
   const routes = [
-    ...buildRoutes({ auth: opts.auth, games: opts.games }),
+    ...buildRoutes({ auth: opts.auth, games: opts.games, lobby: opts.lobby }),
     ...(opts.extraRoutes ?? []),
   ];
   const dispatch = createDispatcher({

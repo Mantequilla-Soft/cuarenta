@@ -16,7 +16,9 @@ export type ErrorCode =
   | 'game_over'
   | 'illegal_move'
   | 'bad_action'
-  | 'same_player';
+  | 'same_player'
+  | 'limit_reached'
+  | 'rate_limited';
 
 export class ServiceError extends Error {
   constructor(

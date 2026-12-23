@@ -4,6 +4,8 @@ import { loadConfig } from '../config';
 import { DevKeys, devPrivateKey, devRoutes } from '../dev';
 import { signMessage } from '../hive';
 import { createApi } from '../http';
+import { LobbyService } from '../lobby';
+import { MemoryOfferStore } from '../offers';
 import { GameService } from '../service';
 import { MemoryStore } from '../store';
 
@@ -95,7 +97,15 @@ describe('dev mode', () => {
     return {
       games,
       auth,
-      api: createApi({ auth, games, extraRoutes: devRoutes(games) }),
+      api: createApi({
+        auth,
+        games,
+        lobby: new LobbyService({
+          games: games,
+          offers: new MemoryOfferStore(),
+        }),
+        extraRoutes: devRoutes(games),
+      }),
     };
   };
 
@@ -149,7 +159,11 @@ describe('dev mode', () => {
   it('the production API has no /dev routes at all', async () => {
     const games = new GameService({ store: new MemoryStore() });
     const auth = new Authenticator({ secret: SECRET, keys: new DevKeys() });
-    const api = createApi({ auth, games });
+    const api = createApi({
+      auth,
+      games,
+      lobby: new LobbyService({ games: games, offers: new MemoryOfferStore() }),
+    });
     expect(api.routes().some((r) => r.path.startsWith('/dev'))).toBe(false);
     const out = await api({
       method: 'POST',

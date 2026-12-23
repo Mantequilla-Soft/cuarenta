@@ -3,6 +3,8 @@ import { Authenticator } from '../auth';
 import { type KeyResolver, publicKeyOf, signMessage } from '../hive';
 import { type HttpRequest, type HttpResponse, createApi } from '../http';
 import { parseAction } from '../routes';
+import { LobbyService } from '../lobby';
+import { MemoryOfferStore } from '../offers';
 import { GameService } from '../service';
 import { MemoryStore } from '../store';
 
@@ -41,7 +43,11 @@ function setup() {
       return () => (x = (x * 48271) % 2147483647) / 2147483647;
     })(),
   });
-  const api = createApi({ auth, games });
+  const api = createApi({
+    auth,
+    games,
+    lobby: new LobbyService({ games: games, offers: new MemoryOfferStore() }),
+  });
 
   const call = (
     method: string,
@@ -100,7 +106,9 @@ describe('every route is protected unless it says otherwise', () => {
     const protectedRoutes = api.routes().filter((r) => r.access === 'user');
     expect(protectedRoutes.length).toBeGreaterThanOrEqual(6);
     for (const r of protectedRoutes) {
-      const path = r.path.replace(':id', 'nosuchgame');
+      const path = r.path
+        .replace(':id', 'nosuchgame')
+        .replace(':code', 'NOCODE');
       for (const token of [undefined, 'garbage', 'Bearer x']) {
         const out = await call(r.method, path, token, {});
         expect([r.method, r.path, out.status]).toEqual([r.method, r.path, 401]);
@@ -365,5 +373,124 @@ describe('parseAction', () => {
       card: 'clubs_7',
       take: ['hearts_3', 'spades_4'],
     });
+  });
+});
+
+describe('the lobby over HTTP', () => {
+  it('random matchmaking: the first seeker waits, the second is matched, both see the game', async () => {
+    const { call, login } = setup();
+    const [a, b] = [await login('alice'), await login('bob')];
+
+    const first = await call('POST', '/lobby/seek', a);
+    expect(first.status).toBe(200);
+    expect((first.body as Body).status).toBe('waiting');
+    expect(((await call('GET', '/lobby', a)).body as Body).seek).not.toBeNull();
+
+    const second = await call('POST', '/lobby/seek', b);
+    const game = (second.body as Body).game as Body;
+    expect((second.body as Body).status).toBe('matched');
+    expect(game.opponent).toBe('alice');
+
+    // alice's seek is gone and the game is in her list
+    expect(((await call('GET', '/lobby', a)).body as Body).seek).toBeNull();
+    const list = (await call('GET', '/games', a)).body as Body;
+    expect(list.games.map((g: Body) => g.id)).toEqual([game.id]);
+  });
+
+  it('friends: challenge by username, the other side accepts, a stranger cannot', async () => {
+    const { call, login } = setup();
+    const [a, b, c] = [
+      await login('alice'),
+      await login('bob'),
+      await login('carol'),
+    ];
+    const sent = await call('POST', '/lobby/challenges', a, { to: '@Bob' });
+    expect((sent.body as Body).status).toBe('sent');
+    const id = (sent.body as Body).challenge.id as string;
+
+    const lobbyB = (await call('GET', '/lobby', b)).body as Body;
+    expect(lobbyB.incoming).toMatchObject([{ id, with: 'alice' }]);
+    expect(
+      ((await call('GET', '/lobby', a)).body as Body).outgoing
+    ).toMatchObject([{ id, with: 'bob' }]);
+
+    // the challenger cannot accept their own challenge; a bystander cannot even see it
+    for (const t of [a, c]) {
+      const out = await call('POST', `/lobby/challenges/${id}/accept`, t);
+      expect([out.status, out.body]).toEqual([404, { error: 'not_found' }]);
+    }
+    const done = await call('POST', `/lobby/challenges/${id}/accept`, b);
+    expect(done.status).toBe(200);
+    expect(((done.body as Body).game as Body).opponent).toBe('alice');
+    // it can be accepted only once
+    expect(
+      (await call('POST', `/lobby/challenges/${id}/accept`, b)).status
+    ).toBe(404);
+  });
+
+  it('challenge input is checked: yourself and malformed names are refused', async () => {
+    const { call, login } = setup();
+    const a = await login('alice');
+    expect(
+      (await call('POST', '/lobby/challenges', a, { to: 'alice' })).status
+    ).toBe(400);
+    for (const to of [undefined, 42, '', 'x', 'a b c']) {
+      const out = await call('POST', '/lobby/challenges', a, { to });
+      expect(out.status).toBe(400);
+    }
+  });
+
+  it('private codes: create, join, and a wrong code is a plain 404', async () => {
+    const { call, login } = setup();
+    const [a, b] = [await login('alice'), await login('bob')];
+    const made = (await call('POST', '/lobby/codes', a)).body as Body;
+    expect(made.code).toMatch(/^[A-Z2-9]{6}$/);
+
+    const wrong = await call('POST', '/lobby/codes/join', b, {
+      code: 'ZZZZZZ',
+    });
+    expect([wrong.status, wrong.body]).toEqual([404, { error: 'not_found' }]);
+    expect(
+      (await call('POST', '/lobby/codes/join', a, { code: made.code })).status
+    ).toBe(400);
+
+    const joined = await call('POST', '/lobby/codes/join', b, {
+      code: String(made.code).toLowerCase(),
+    });
+    expect(joined.status).toBe(200);
+    expect(((joined.body as Body).game as Body).opponent).toBe('alice');
+    // a code is single use
+    expect(
+      (await call('POST', '/lobby/codes/join', b, { code: made.code })).status
+    ).toBe(404);
+  });
+
+  it('guessing codes is rate limited', async () => {
+    const { call, login } = setup();
+    const b = await login('bob');
+    let last = 0;
+    for (let i = 0; i < 12; i++)
+      last = (await call('POST', '/lobby/codes/join', b, { code: 'AAAAAA' }))
+        .status;
+    expect(last).toBe(429);
+  });
+
+  it('cancelling works for the owner and looks like "not found" for anyone else', async () => {
+    const { call, login } = setup();
+    const [a, b] = [await login('alice'), await login('bob')];
+    const code = ((await call('POST', '/lobby/codes', a)).body as Body).code;
+    expect((await call('POST', `/lobby/codes/${code}/cancel`, b)).status).toBe(
+      404
+    );
+    expect((await call('POST', `/lobby/codes/${code}/cancel`, a)).status).toBe(
+      200
+    );
+    expect((await call('POST', '/lobby/codes/join', b, { code })).status).toBe(
+      404
+    );
+
+    await call('POST', '/lobby/seek', a);
+    expect((await call('POST', '/lobby/seek/cancel', a)).status).toBe(200);
+    expect(((await call('GET', '/lobby', a)).body as Body).seek).toBeNull();
   });
 });

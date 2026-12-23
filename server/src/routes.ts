@@ -1,4 +1,5 @@
-import { type Authenticator, AuthError } from './auth';
+import { type Authenticator, AuthError, parseAccount } from './auth';
+import type { LobbyService } from './lobby';
 import { type GameService, ServiceError } from './service';
 import type { WireAction } from './match';
 import { ok, publicRoute, userRoute, type Route } from './router';
@@ -36,6 +37,12 @@ export function parseAction(body: unknown): WireAction {
   return { card, take: take as string[] };
 }
 
+function parseCode(raw: unknown): string {
+  if (typeof raw !== 'string' || raw.length > 32)
+    throw new AuthError('bad_request', 'code must be a string');
+  return raw;
+}
+
 function parseAfter(raw: string | null): number | undefined {
   if (raw === null) return undefined;
   if (!/^-?\d{1,9}$/.test(raw))
@@ -50,8 +57,9 @@ function parseAfter(raw: string | null): number | undefined {
 export function buildRoutes(deps: {
   auth: Authenticator;
   games: GameService;
+  lobby: LobbyService;
 }): Route[] {
-  const { auth, games } = deps;
+  const { auth, games, lobby } = deps;
   return [
     publicRoute('GET', '/health', () => ok({ ok: true })),
 
@@ -90,5 +98,53 @@ export function buildRoutes(deps: {
     userRoute('POST', '/games/:id/resign', ({ username, params }) =>
       ok(games.resign(params.id!, username))
     ),
+
+    // ---- the lobby: how games get started ----
+    userRoute('GET', '/lobby', ({ username }) => ok(lobby.view(username))),
+
+    // random matchmaking
+    userRoute('POST', '/lobby/seek', ({ username }) =>
+      ok(lobby.seek(username))
+    ),
+    userRoute('POST', '/lobby/seek/cancel', ({ username }) => {
+      lobby.cancelSeek(username);
+      return ok({ ok: true });
+    }),
+
+    // a friend, by Hive username
+    userRoute('POST', '/lobby/challenges', ({ username, req }) =>
+      ok(lobby.challenge(username, parseAccount(asObject(req.body).to)))
+    ),
+    userRoute('POST', '/lobby/challenges/:id/accept', ({ username, params }) =>
+      ok(lobby.accept(username, params.id!))
+    ),
+    userRoute(
+      'POST',
+      '/lobby/challenges/:id/decline',
+      ({ username, params }) => {
+        lobby.decline(username, params.id!);
+        return ok({ ok: true });
+      }
+    ),
+    userRoute(
+      'POST',
+      '/lobby/challenges/:id/cancel',
+      ({ username, params }) => {
+        lobby.cancelChallenge(username, params.id!);
+        return ok({ ok: true });
+      }
+    ),
+
+    // private codes
+    userRoute('POST', '/lobby/codes', ({ username }) =>
+      ok(lobby.createCode(username))
+    ),
+    userRoute('POST', '/lobby/codes/join', ({ username, req }) =>
+      ok(lobby.joinCode(username, parseCode(asObject(req.body).code)))
+    ),
+    userRoute('POST', '/lobby/codes/:code/cancel', ({ username, params }) => {
+      lobby.cancelCode(username, params.code!);
+      return ok({ ok: true });
+    }),
   ];
 }

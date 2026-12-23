@@ -81,6 +81,8 @@ const SERVICE_STATUS: Record<string, number> = {
   illegal_move: 422,
   bad_action: 400,
   same_player: 400,
+  limit_reached: 409,
+  rate_limited: 429,
 };
 
 export function errorResponse(
