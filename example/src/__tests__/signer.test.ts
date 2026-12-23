@@ -16,19 +16,32 @@ describe('signer', () => {
     );
   });
 
-  it('explains a bad key instead of crashing', () => {
-    expect(() => keyFromWif('hello world')).toThrow(/not a private key/);
-    expect(() => keyFromWif('')).toThrow(/not a private key/);
-    // one character changed: the checksum catches it
-    expect(() =>
-      keyFromWif(
-        '5HueCGU8rMjxEXxiPuD5BDku4MkFqeZyd4dZ1jvhTVqvbTLvyTJ'.replace('H', 'J')
-      )
-    ).toThrow(/typo|not a private key/);
-    // a public key is not a private key
+  it('explains what is wrong with a bad key', () => {
+    const good = '5HueCGU8rMjxEXxiPuD5BDku4MkFqeZyd4dZ1jvhTVqvbTLvyTJ';
+    expect(() => keyFromWif('')).toThrow(/this has 0/);
+    expect(() => keyFromWif('hello world')).toThrow(/51 characters/);
     expect(() =>
       keyFromWif('STM8aEbzkAqxmZxucWD6iomEvXjmGHim4HgwdueTvhRDtZGiqPnTQ')
-    ).toThrow();
+    ).toThrow(/public key/);
+    expect(() => keyFromWif('P5' + 'a'.repeat(49))).toThrow(/master password/);
+    expect(() => keyFromWif(good.slice(0, 50))).toThrow(/this has 50/);
+    expect(() => keyFromWif('6' + good.slice(1))).toThrow(/starts with 5/);
+    expect(() => keyFromWif('5' + '0'.repeat(50))).toThrow(/cannot have/);
+    // one character changed: the checksum catches it
+    expect(() => keyFromWif(good.replace('H', 'J'))).toThrow(/typo/);
+  });
+
+  it('accepts a key pasted with spaces, a line break or quotes', () => {
+    const good = '5HueCGU8rMjxEXxiPuD5BDku4MkFqeZyd4dZ1jvhTVqvbTLvyTJ';
+    const want = Buffer.from(keyFromWif(good)).toString('hex');
+    for (const messy of [
+      `\u200B${good}`,
+      `${good}\uFEFF`,
+      ` ${good}\n`,
+      `"${good}"`,
+      `${good.slice(0, 20)} ${good.slice(20)}`,
+    ])
+      expect(Buffer.from(keyFromWif(messy)).toString('hex')).toBe(want);
   });
 
   it('signs in the format the server reads: hex of [recovery + 31, r, s] over sha256', () => {

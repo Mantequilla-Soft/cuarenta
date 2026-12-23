@@ -14,7 +14,10 @@ function base58Decode(text: string): Uint8Array {
   let n = 0n;
   for (const ch of text) {
     const v = B58.indexOf(ch);
-    if (v < 0) throw new Error('That is not a private key (bad characters).');
+    if (v < 0)
+      throw new Error(
+        'That has characters a private key cannot have (0, O, I, l or symbols).'
+      );
     n = n * 58n + BigInt(v);
   }
   const bytes: number[] = [];
@@ -30,13 +33,31 @@ function base58Decode(text: string): Uint8Array {
 }
 
 /** A Hive private key in WIF ("5K..."). Throws a readable error if it is not one. */
-export function keyFromWif(wif: string): Uint8Array {
-  const raw = base58Decode(wif.trim());
+export function keyFromWif(input: string): Uint8Array {
+  // Copy and paste adds spaces, line breaks and sometimes quotes.
+  const wif = input.replace(/[\s"'`\u200B-\u200D\u2060\uFEFF]/g, '');
+  if (wif.startsWith('STM'))
+    throw new Error(
+      'That is a public key (starts with STM). Use the private posting key, which starts with 5.'
+    );
+  if (/^P5/.test(wif))
+    throw new Error(
+      'That looks like your master password (starts with P5). Use the private posting key, which starts with 5.'
+    );
+  if (wif.length !== 51)
+    throw new Error(
+      `A private key is 51 characters and starts with 5; this has ${wif.length}. Check the first and last character: an extra symbol or a label such as "posting:" is the usual cause.`
+    );
+  if (!wif.startsWith('5'))
+    throw new Error('A private key starts with 5; this does not.');
+  const raw = base58Decode(wif);
   if (raw.length !== 37 || raw[0] !== 0x80)
-    throw new Error('That is not a private key (it should start with 5).');
+    throw new Error('That is not a private key.');
   const want = sha256(sha256(raw.subarray(0, 33))).subarray(0, 4);
   if (!want.every((b, i) => b === raw[33 + i]))
-    throw new Error('That private key has a typo (checksum does not match).');
+    throw new Error(
+      'That private key has a typo (the checksum does not match). Paste it again.'
+    );
   return raw.subarray(1, 33);
 }
 
