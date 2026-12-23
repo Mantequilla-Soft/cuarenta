@@ -65,6 +65,8 @@ export class SqliteStore implements GameStore {
 
   constructor(path = ':memory:') {
     this.db = new DatabaseSync(path);
+    // WAL lets a backup read while a move is written; a second writer waits its turn.
+    this.db.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL;');
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS games (
         id TEXT PRIMARY KEY,
