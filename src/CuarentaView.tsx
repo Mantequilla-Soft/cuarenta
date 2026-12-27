@@ -7,7 +7,5 @@ type Props = ViewProps & {
 };
 
 export function CuarentaView(_props: Props): never {
-  throw new Error(
-    "'cuarenta' is only supported on native platforms."
-  );
+  throw new Error("'cuarenta' is only supported on native platforms.");
 }
