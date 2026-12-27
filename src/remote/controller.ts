@@ -86,10 +86,11 @@ export class RemoteGameController {
       const seen = this.opts.lastSeenSeq;
       const latest = game.snapshot.seq;
       if (seen !== undefined && seen >= 0 && seen < latest) {
-        // Show the position we last saw, then play what happened since.
-        this.known = seen;
+        // Show the position we last saw, then play what happened since. Without that position
+        // the first missed move would have nothing to start from.
+        this.known = seen - 1;
         this.set({ game, loading: false, error: null });
-        await this.fetchUpdates();
+        await this.fetchUpdates(seen);
       } else {
         this.known = latest;
         // Only a brand new game shows its deal; an old position just appears.
@@ -198,8 +199,8 @@ export class RemoteGameController {
     }
   }
 
-  /** Fetch what we have not seen and queue it for the renderer. */
-  private async fetchUpdates() {
+  /** Fetch what we have not seen and queue it for the renderer. `seen` is shown without its events. */
+  private async fetchUpdates(seen?: number) {
     if (this.busy && this.state.snapshot === null) return;
     try {
       const out = await this.api.updates(
@@ -209,7 +210,7 @@ export class RemoteGameController {
       if (this.stopped) return;
       for (const s of out.snapshots) {
         if (this.known === null || s.seq > this.known) {
-          this.queue.push(s);
+          this.queue.push(s.seq === seen ? { ...s, events: [] } : s);
           this.known = s.seq;
         }
       }

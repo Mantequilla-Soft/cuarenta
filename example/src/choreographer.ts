@@ -1,4 +1,5 @@
 import {
+  type Op,
   type Phase,
   type SpriteState,
   statesFromTargets,
@@ -11,6 +12,8 @@ export interface ChoreographerHooks {
   onBusy(busy: boolean): void;
   /** Everything queued up to and including `seq` has finished (or been snapped to). */
   onDone(seq: number | null): void;
+  /** The card under the player's finger, if any: animations leave it alone. */
+  held?(): string | null;
 }
 
 interface Job {
@@ -19,13 +22,26 @@ interface Job {
   seq: number | null;
 }
 
-/** More than this many waiting jobs means we are behind: skip ahead instead of replaying. */
-const MAX_QUEUE = 3;
+/** Give up waiting for a tween this long after it was due, so a lost callback cannot hang us. */
+const LATE_MS = 500;
+/** How much shorter moves get while more than one other job is waiting. */
+const CATCH_UP = 0.5;
+
+const faster = (phase: Phase, k: number): Phase => ({
+  ...phase,
+  ms: phase.ms * k,
+  ops: phase.ops.map((op): Op => ({
+    ...op,
+    ms: op.ms * k,
+    ...(op.delay ? { delay: op.delay * k } : {}),
+  })),
+});
 
 /**
  * Runs choreography phases on the sprite store, one job at a time. Jobs queue up, so an update
  * that arrives mid-animation (the opponent replying) waits its turn. `expected` is where sprites
- * will be once everything queued has finished; plan the next update against it.
+ * will be once everything queued has finished; plan the next update against it. No job is ever
+ * skipped: when several wait, they play faster.
  */
 export function createChoreographer(
   store: SpriteStore,
@@ -37,25 +53,28 @@ export function createChoreographer(
   let disposed = false;
   /** Bumped whenever we skip ahead; a job started under an older generation abandons itself. */
   let generation = 0;
-  let timer: ReturnType<typeof setTimeout> | null = null;
+  /** Ends the current wait early. */
   let wake: (() => void) | null = null;
 
-  const sleep = (ms: number) =>
+  /** Wait until `ms` has passed and every tween has ended, or until interrupted. */
+  const phaseEnd = (ms: number, tweens: Promise<void>[]) =>
     new Promise<void>((resolve) => {
-      wake = resolve;
-      timer = setTimeout(() => {
-        timer = null;
+      const finish = () => {
+        clearTimeout(due);
+        clearTimeout(late);
         wake = null;
         resolve();
-      }, ms);
+      };
+      let waiting = 2;
+      const part = () => {
+        waiting -= 1;
+        if (waiting === 0) finish();
+      };
+      const due = setTimeout(part, ms);
+      const late = setTimeout(finish, ms + LATE_MS);
+      wake = finish;
+      void Promise.all(tweens).then(part);
     });
-
-  const interruptSleep = () => {
-    if (timer) clearTimeout(timer);
-    timer = null;
-    wake?.();
-    wake = null;
-  };
 
   async function pump() {
     if (running) return;
@@ -64,14 +83,23 @@ export function createChoreographer(
     while (queue.length > 0 && !disposed) {
       const job = queue.shift()!;
       const mine = generation;
-      for (const phase of job.phases) {
-        if (phase.banner) hooks.onBanner(phase.banner);
-        for (const op of phase.ops) store.run(op);
-        if (phase.ms > 0) await sleep(phase.ms);
+      // A held card that is leaving the table is not protected: it has to go.
+      const held = () => {
+        const id = hooks.held?.() ?? null;
+        return id && job.final.some((t) => t.id === id) ? id : null;
+      };
+      for (const planned of job.phases) {
         if (disposed || mine !== generation) break;
+        const phase = queue.length > 1 ? faster(planned, CATCH_UP) : planned;
+        if (phase.banner) hooks.onBanner(phase.banner);
+        const skip = held();
+        const tweens = phase.ops
+          .filter((op) => op.id !== skip)
+          .map((op) => store.run(op));
+        if (phase.ms > 0) await phaseEnd(phase.ms, tweens);
       }
       if (disposed || mine !== generation) continue; // skipTo already settled the scene
-      store.snapTo(job.final); // guarantee the exact end state
+      store.snapTo(job.final, held()); // guarantee the exact end state
       hooks.onDone(job.seq);
     }
     running = false;
@@ -82,7 +110,7 @@ export function createChoreographer(
   function skipTo(final: readonly SpriteTarget[], seq: number | null) {
     generation += 1;
     queue.length = 0;
-    interruptSleep();
+    wake?.();
     store.snapTo(final);
     expected = statesFromTargets(final);
     hooks.onDone(seq);
@@ -98,14 +126,10 @@ export function createChoreographer(
     },
     play(phases: Phase[], final: readonly SpriteTarget[], seq: number | null) {
       expected = statesFromTargets(final);
-      if (queue.length >= MAX_QUEUE) {
-        skipTo(final, seq);
-        return;
-      }
       queue.push({ phases, final, seq });
       void pump();
     },
-    /** Jump to `final` without animating (resize, missed updates). */
+    /** Jump to `final` without animating (the first position shown). */
     snap(final: readonly SpriteTarget[], seq: number | null) {
       skipTo(final, seq);
     },
@@ -115,7 +139,7 @@ export function createChoreographer(
     dispose() {
       disposed = true;
       queue.length = 0;
-      interruptSleep();
+      wake?.();
     },
   };
 }

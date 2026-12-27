@@ -149,8 +149,13 @@ describe('RemoteGameController', () => {
     const c = make(api, { lastSeenSeq: 2 });
     await c.start();
     await flush();
-    // the first missed snapshot is out; the next waits for the renderer
-    expect(last().snapshot?.seq).toBe(3);
+    // first the position last seen, not replayed; the next waits for the renderer
+    expect(last().snapshot).toMatchObject({ seq: 2, events: [] });
+    c.onGameEvent({ type: 'animationsDone', seq: 2 });
+    expect(last().snapshot).toMatchObject({
+      seq: 3,
+      events: [{ type: 'deal' }],
+    });
     c.onGameEvent({ type: 'animationsDone', seq: 3 });
     expect(last().snapshot?.seq).toBe(4);
     // a stale "done" does not skip ahead
@@ -165,6 +170,8 @@ describe('RemoteGameController', () => {
     const { api } = fakeServer(4);
     const c = make(api, { lastSeenSeq: 2, animationTimeoutMs: 1000 });
     await c.start();
+    expect(last().snapshot?.seq).toBe(2);
+    jest.advanceTimersByTime(1000);
     expect(last().snapshot?.seq).toBe(3);
     jest.advanceTimersByTime(1000);
     expect(last().snapshot?.seq).toBe(4);

@@ -45,6 +45,8 @@ export interface Phase {
 export interface Geometry {
   deck: Pt;
   pile: Record<Side, Pt>;
+  /** Where a card lands that is gone from the table by the end of the update. */
+  table: Pt;
 }
 
 export interface PlanInput {
@@ -54,6 +56,8 @@ export interface PlanInput {
   /** Where every on-screen sprite should be afterwards. */
   next: readonly SpriteTarget[];
   geo: Geometry;
+  /** Cards each side had taken before this update; tells who gets a round's leftovers. */
+  captured?: Record<Side, number>;
   /** False snaps everything into place with no animation (resize, missed updates). */
   animate: boolean;
 }
@@ -86,8 +90,34 @@ const differs = (a: SpriteState | undefined, t: SpriteTarget) =>
   Math.abs(a.y - t.y) > 0.5 ||
   Math.abs(a.opacity - t.opacity) > 0.01;
 
+const sweepTo = (pile: Pt, id: string, k: number): Op => ({
+  id,
+  x: pile.x,
+  y: pile.y,
+  opacity: 0,
+  ms: TIMING.sweep,
+  delay: k * TIMING.sweepStagger,
+  ease: 'in',
+});
+
 const bannerText = (e: Extract<SnapshotEvent, { type: 'caida' | 'limpia' }>) =>
   `${e.by === 'opp' ? 'Opponent · ' : ''}${e.type === 'caida' ? 'Caída' : 'Limpia'} +${e.points}`;
+
+/** At the end of a round the cards left on the table go to one side: the one that gained them. */
+function leftoverSide(
+  events: readonly SnapshotEvent[],
+  before: Record<Side, number> | undefined
+): Side | null {
+  const end = events.find((e) => e.type === 'roundEnd');
+  if (!before || end?.type !== 'roundEnd') return null;
+  const taken = { ...before };
+  for (const e of events) {
+    if (e.type === 'capture') taken[e.by] += e.captured.length + 1;
+    if (e.type === 'soplo') taken[e.by] += e.cards.length;
+  }
+  if (end.cardCounts.me > taken.me) return 'me';
+  return end.cardCounts.opp > taken.opp ? 'opp' : null;
+}
 
 export function planChoreography(input: PlanInput): Phase[] {
   const { events, prev, next, geo, animate } = input;
@@ -127,14 +157,31 @@ export function planChoreography(input: PlanInput): Phase[] {
   const nextIds = new Set(next.map((t) => t.id));
   const targetOf = new Map(next.map((t) => [t.id, t]));
 
-  // Where an opponent card leaves from: the anonymous back that is going away.
-  const removedOpp = [...prev.keys()]
-    .filter((id) => ANON_OPP.test(id) && !nextIds.has(id))
-    .sort();
-  const oppOrigin = (): Pt => {
-    const id = removedOpp[removedOpp.length - 1];
-    return (id && prev.get(id)) || geo.deck;
+  // The opponent plays a card: it takes the place of the last back in their hand and turns over
+  // on its way to `to`. (After their last card, a new deal may bring the same back in again.)
+  const oppPlays = (card: string, to: Pt, opacity: number): Op[] => {
+    const back = [...prev.keys()]
+      .filter((id) => ANON_OPP.test(id))
+      .sort()
+      .pop();
+    const from = (back && prev.get(back)) || geo.deck;
+    return [
+      {
+        id: card,
+        from: { x: from.x, y: from.y, opacity: 1, flip: 0 },
+        x: to.x,
+        y: to.y,
+        opacity,
+        flip: 1,
+        ms: TIMING.play,
+        ease: 'inOut',
+      },
+      ...(back ? [{ id: back, opacity: 0, ms: 0 }] : []),
+    ];
   };
+  const iPlay = (card: string, to: Pt, opacity: number): Op[] => [
+    { id: card, x: to.x, y: to.y, opacity, ms: TIMING.play, ease: 'inOut' },
+  ];
 
   const consumed = new Set<number>();
   events.forEach((e, i) => {
@@ -142,34 +189,15 @@ export function planChoreography(input: PlanInput): Phase[] {
 
     if (e.type === 'drop') {
       const t = targetOf.get(e.card);
-      if (!t) return;
-      const op: Op =
-        e.by === 'opp'
-          ? {
-              id: e.card,
-              from: { ...oppOrigin(), opacity: 1, flip: 0 },
-              x: t.x,
-              y: t.y,
-              opacity: t.opacity,
-              flip: 1,
-              ms: TIMING.play,
-            }
-          : { id: e.card, x: t.x, y: t.y, opacity: t.opacity, ms: TIMING.play };
-      push([op]);
+      const to = t ?? geo.table;
+      const play = e.by === 'opp' ? oppPlays : iPlay;
+      push(play(e.card, to, t?.opacity ?? 1));
     }
 
     if (e.type === 'soplo') {
       const pile = geo.pile[e.by];
       push(
-        e.cards.map((id, k): Op => ({
-          id,
-          x: pile.x,
-          y: pile.y,
-          opacity: 0,
-          ms: TIMING.sweep,
-          delay: k * TIMING.sweepStagger,
-          ease: 'in',
-        })),
+        e.cards.map((id, k) => sweepTo(pile, id, k)),
         `${e.by === 'opp' ? 'Opponent · ' : ''}Soplo!`
       );
     }
@@ -195,18 +223,7 @@ export function planChoreography(input: PlanInput): Phase[] {
         : geo.deck;
 
       // 1. the played card goes to the cards it takes
-      push([
-        e.by === 'opp'
-          ? {
-              id: e.card,
-              from: { ...oppOrigin(), opacity: 1, flip: 0 },
-              ...landing,
-              opacity: 1,
-              flip: 1,
-              ms: TIMING.play,
-            }
-          : { id: e.card, ...landing, opacity: 1, ms: TIMING.play },
-      ]);
+      push((e.by === 'opp' ? oppPlays : iPlay)(e.card, landing, 1));
       // 2. a beat, with a pop when it scored
       push(
         [{ id: e.card, pulse: banner ? 1.25 : 1.1, ms: TIMING.pause }],
@@ -214,27 +231,28 @@ export function planChoreography(input: PlanInput): Phase[] {
       );
       // 3. everything sweeps to the capturer's pile
       const pile = geo.pile[e.by];
-      push(
-        [e.card, ...e.captured].map((id, k): Op => ({
-          id,
-          x: pile.x,
-          y: pile.y,
-          opacity: 0,
-          ms: TIMING.sweep,
-          delay: k * TIMING.sweepStagger,
-          ease: 'in',
-        }))
-      );
+      push([e.card, ...e.captured].map((id, k) => sweepTo(pile, id, k)));
     }
   });
+
+  // The round is over: whoever took last also gets what is left on the table.
+  const heir = leftoverSide(events, input.captured);
+  const leftovers = [...sim]
+    .filter(([id, s]) => FACE(id) && s.opacity > 0 && !nextIds.has(id))
+    .map(([id]) => id);
+  if (heir && leftovers.length > 0) {
+    const pile = geo.pile[heir];
+    phases.push({ ops: [], ms: TIMING.pause }); // long enough to see the last card
+    push(leftovers.map((id, k) => sweepTo(pile, id, k)));
+  }
 
   // Settle: everything that is still in the wrong place moves, enters or leaves.
   const active = new Set(
     [...sim].filter(([, s]) => s.opacity > 0).map(([id]) => id)
   );
   const change = planChange(active, next);
-  const dealing = events.some((e) => e.type === 'deal');
-  const dealIds = dealing ? change.enter.filter((t) => !STATIC.test(t.id)) : [];
+  // Cards in play always arrive from the deck, even if we missed the update that dealt them.
+  const dealIds = change.enter.filter((t) => !STATIC.test(t.id));
   const dealSet = new Set(dealIds.map((t) => t.id));
 
   const settle: Op[] = [];
