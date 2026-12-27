@@ -2,13 +2,20 @@ import {
   type Op,
   type Phase,
   type SpriteState,
+  type Tally,
   statesFromTargets,
 } from './choreography';
+import type { Side } from '@mantequilla-soft/cuarenta';
 import type { SpriteStore } from './sprites';
 import type { SpriteTarget } from './spritePlan';
 
 export interface ChoreographerHooks {
-  onBanner(text: string): void;
+  /** `by` is the side it is about, if any. */
+  onBanner(text: string, by?: Side): void;
+  /** A side scores, as its banner or the tally appears. */
+  onPoints?(side: Side, points: number): void;
+  /** The round's tally to show from now on; null for none. */
+  onTally?(tally: Tally | null): void;
   onBusy(busy: boolean): void;
   /** The cards to outline from now on; empty for none. */
   onHighlight?(ids: readonly string[]): void;
@@ -100,7 +107,9 @@ export function createChoreographer(
       for (const planned of job.phases) {
         if (disposed || mine !== generation) break;
         const phase = queue.length > 1 ? faster(planned, CATCH_UP) : planned;
-        if (phase.banner) hooks.onBanner(phase.banner);
+        if (phase.banner) hooks.onBanner(phase.banner, phase.by);
+        if (phase.by && phase.points) hooks.onPoints?.(phase.by, phase.points);
+        hooks.onTally?.(phase.tally ?? null);
         highlight(phase.highlight ?? []);
         const skip = held();
         const tweens = phase.ops

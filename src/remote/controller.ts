@@ -32,7 +32,7 @@ export interface RemoteGameOptions {
    * that on your own turn, or while moves are pushed).
    */
   pollMs?: number;
-  /** If the renderer never reports an animation done, carry on after this long. Default 6 s. */
+  /** If the renderer never reports an animation done, carry on after this long. Default 10 s. */
   animationTimeoutMs?: number;
   /**
    * The newest `seq` this device already showed. When the game opens, moves after it are
@@ -80,7 +80,7 @@ export class RemoteGameController {
     private id: string,
     opts: RemoteGameOptions
   ) {
-    this.opts = { pollMs: 4000, animationTimeoutMs: 6000, ...opts };
+    this.opts = { pollMs: 4000, animationTimeoutMs: 10_000, ...opts };
   }
 
   get current() {

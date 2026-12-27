@@ -6,6 +6,7 @@ import {
   type SpriteState,
   TIMING,
   planChoreography,
+  roundTally,
 } from '../choreography';
 import type { SpriteTarget } from '../spritePlan';
 
@@ -297,7 +298,7 @@ describe('captures', () => {
       [...prev, ['opp2', state(140, 40)]],
       next
     );
-    expect(p[2]!.banner).toBe('Opponent · Caída +2 · Opponent · Limpia +2');
+    expect(p[2]!.banner).toBe('Opponent · Caída +2 · Limpia +2');
   });
 });
 
@@ -453,5 +454,87 @@ describe('edge cases', () => {
     });
     expect(a).toEqual(b);
     expect(JSON.stringify([...prev])).toBe(before);
+  });
+});
+
+describe('scoring', () => {
+  const end: SnapshotEvent = {
+    type: 'roundEnd',
+    cardCounts: { me: 24, opp: 16 },
+    majorityWinner: 'me',
+  };
+  const limpia: SnapshotEvent = { type: 'limpia', by: 'me', points: 2 };
+  const scores = {
+    before: { me: 10, opp: 8 },
+    after: { me: 18, opp: 8 },
+    roundStart: { me: 6, opp: 4 },
+  };
+
+  it('points go with the banner, to the side that scored them', () => {
+    const phases = plan(
+      [
+        {
+          type: 'capture',
+          by: 'opp',
+          card: 'spades_3',
+          captured: ['hearts_3'],
+          via: 'pair',
+        },
+        { type: 'caida', by: 'opp', points: 2 },
+        { type: 'limpia', by: 'opp', points: 2 },
+      ],
+      [
+        ['opp0', state(100, 40)],
+        ['hearts_3', state(200, 300)],
+      ],
+      []
+    );
+    const scoring = phases.filter((p) => p.points);
+    expect(scoring).toHaveLength(1);
+    expect(scoring[0]).toMatchObject({ by: 'opp', points: 4 });
+  });
+
+  it('a ronda scores, and stays up long enough to be read', () => {
+    const [p] = plan([{ type: 'ronda', by: 'me', points: 2 }], [], []);
+    expect(p).toMatchObject({ by: 'me', points: 2, ms: TIMING.announce });
+  });
+
+  it('points blocked on 38 are announced but not added', () => {
+    const [p] = plan([{ type: 'blocked', by: 'me', points: 2 }], [], []);
+    expect(p!.by).toBe('me');
+    expect(p!.points).toBeUndefined();
+  });
+
+  it('the tally tells the card bonus from what the last move scored', () => {
+    expect(roundTally([limpia, end], scores)).toEqual({
+      cards: { me: 24, opp: 16 },
+      bonus: { me: 6, opp: 0 },
+      added: { me: 12, opp: 4 },
+      scores: { me: 18, opp: 8 },
+    });
+    expect(roundTally([limpia], scores)).toBeNull();
+  });
+
+  it('without the start of the round the tally leaves out what it added', () => {
+    const { before, after } = scores;
+    expect(roundTally([end], { before, after })).not.toHaveProperty('added');
+  });
+
+  it('the round ends on the tally, which awards the bonus', () => {
+    const phases = planChoreography({
+      events: [limpia, end],
+      prev: new Map(),
+      next: [],
+      geo,
+      scores,
+      animate: true,
+    });
+    expect(phases[phases.length - 1]).toMatchObject({
+      by: 'me',
+      points: 6,
+      ms: TIMING.tally,
+      tally: { bonus: { me: 6, opp: 0 } },
+    });
+    expect(phases.map((p) => p.banner)).not.toContain('Round over');
   });
 });

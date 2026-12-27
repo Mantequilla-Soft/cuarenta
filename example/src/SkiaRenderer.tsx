@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Image as RNImage,
+  type LayoutChangeEvent,
+  type LayoutRectangle,
   PixelRatio,
   Pressable,
   StyleSheet,
@@ -15,6 +17,7 @@ import {
 } from '@shopify/react-native-skia';
 import {
   type GameRendererProps,
+  type Side,
   type Snapshot,
   type SnapshotEvent,
 } from '@mantequilla-soft/cuarenta';
@@ -23,9 +26,11 @@ import { Banner } from './Banner';
 import { CARD_SOURCES } from './cardImages';
 import { createChoreographer } from './choreographer';
 import { planChoreography } from './choreography';
+import { RoundTally } from './RoundTally';
+import { FlyingPoints, ScoreBadge } from './ScoreBadge';
 import { SpriteOutline, SpriteView } from './SpriteView';
 import { createSpriteStore } from './sprites';
-import type { Pt } from './choreography';
+import type { Pt, Tally } from './choreography';
 import {
   type Slots,
   computeLayout,
@@ -92,6 +97,12 @@ function describe(events: SnapshotEvent[]): string {
   return parts.join(' · ');
 }
 
+const NONE: Record<Side, number> = { me: 0, opp: 0 };
+type Frame = 'opp' | 'table' | 'bottom';
+const middle = (r: LayoutRectangle) => r.y + r.height / 2;
+/** Size of the number on a capture pile. */
+const COUNT = 34;
+
 /** How long a card takes to return to the hand. */
 const SNAP_BACK_MS = 220;
 
@@ -131,10 +142,29 @@ export default function SkiaRenderer({
   const [dragId, setDragId] = useState<string | null>(null);
   const [hint, setHint] = useState('');
   const [busy, setBusy] = useState(false);
-  const [banner, setBanner] = useState<{ text: string | null; id: number }>({
-    text: null,
-    id: 0,
-  });
+  const [banner, setBanner] = useState<{
+    text: string | null;
+    id: number;
+    by?: Side | undefined;
+  }>({ text: null, id: 0 });
+  /** The score and piles as the table shows them now: behind the snapshot while it animates. */
+  const [shown, setShown] = useState({ scores: NONE, captured: NONE });
+  /** Changes when a game is opened part-way: new badges start at the score, without counting. */
+  const [opened, setOpened] = useState(0);
+  const totals = useRef(new Map<number, typeof shown>());
+  const [flight, setFlight] = useState<{
+    id: number;
+    side: Side;
+    points: number;
+  }>({ id: 0, side: 'me', points: 0 });
+  const [tally, setTally] = useState<Tally | null>(null);
+  const [frames, setFrames] = useState<Partial<Record<Frame, LayoutRectangle>>>(
+    {}
+  );
+  const measure = (name: Frame) => (e: LayoutChangeEvent) => {
+    const { layout: frame } = e.nativeEvent;
+    setFrames((f) => ({ ...f, [name]: frame }));
+  };
 
   const drag = useRef<DragState | null>(null);
   const tapped = useRef<{ id: string | null } | null>(null);
@@ -215,11 +245,23 @@ export default function SkiaRenderer({
   const choreo = useMemo(
     () =>
       createChoreographer(store, {
-        onBanner: (text) => setBanner((b) => ({ text, id: b.id + 1 })),
+        onBanner: (text, by) => setBanner((b) => ({ text, by, id: b.id + 1 })),
+        onPoints: (side, points) => {
+          setFlight((f) => ({ id: f.id + 1, side, points }));
+          setShown((s) => ({
+            ...s,
+            scores: { ...s.scores, [side]: s.scores[side] + points },
+          }));
+        },
+        onTally: setTally,
         onBusy: setBusy,
         onHighlight: setTaking,
         onDone: (doneSeq) => {
           if (doneSeq !== null) {
+            const now = totals.current.get(doneSeq);
+            if (now) setShown(now);
+            for (const seq of totals.current.keys())
+              if (seq <= doneSeq) totals.current.delete(seq);
             onGameEventRef.current({ type: 'animationsDone', seq: doneSeq });
           }
         },
@@ -253,6 +295,8 @@ export default function SkiaRenderer({
 
   // A new snapshot: plan its animation from its events and queue it.
   const last = useRef<Snapshot | null>(null);
+  /** The scores when this round was dealt, if we saw it. */
+  const roundStart = useRef<Snapshot['scores'] | undefined>(undefined);
   useEffect(() => {
     if (!snapshot || !images || !layout) return;
     const targets = targetsFromLayout(layout, dimmedOf(snapshot, []));
@@ -260,11 +304,20 @@ export default function SkiaRenderer({
     last.current = snapshot;
     const deals = snapshot.events.some((e) => e.type === 'deal');
 
+    totals.current.set(snapshot.seq, {
+      scores: snapshot.scores,
+      captured: snapshot.captured,
+    });
+    if (deals && (snapshot.seq === 0 || snapshot.round !== prev?.round))
+      roundStart.current = snapshot.scores;
+
     if (snapshot.seq === 0 && snapshot !== prev && deals) {
+      setShown({ scores: NONE, captured: NONE });
       choreo.reset(); // a new game: start from an empty table and deal
     } else if (!prev) {
       if (__DEV__) console.log(`[cards] placed at seq ${snapshot.seq}: opened`);
       choreo.snap(targets, snapshot.seq);
+      setOpened((n) => n + 1);
       return;
     } else if (__DEV__ && snapshot.seq > prev.seq + 1) {
       console.log(`[cards] missed updates: ${prev.seq} -> ${snapshot.seq}`);
@@ -282,7 +335,16 @@ export default function SkiaRenderer({
           (drop?.type === 'drop' && idealsRef.current[drop.card]) ||
           layout.geometry.table,
       },
-      ...(prev ? { captured: prev.captured } : {}),
+      ...(prev
+        ? {
+            captured: prev.captured,
+            scores: {
+              before: prev.scores,
+              after: snapshot.scores,
+              ...(roundStart.current ? { roundStart: roundStart.current } : {}),
+            },
+          }
+        : {}),
       animate: true,
     });
 
@@ -460,14 +522,10 @@ export default function SkiaRenderer({
   return (
     <View style={[styles.wrap, style]}>
       <View style={styles.hud}>
-        <Text style={styles.score} numberOfLines={1}>
-          Opponent {snapshot?.scores.opp ?? 0} · You {snapshot?.scores.me ?? 0}
-        </Text>
         <Text style={styles.meta} numberOfLines={1}>
           Round {snapshot?.round ?? 1} ·{' '}
           {snapshot?.dealer === 'me' ? 'You deal' : 'Opponent deals'} · Deck{' '}
-          {snapshot?.deckCount ?? 0} · Taken: you {snapshot?.captured.me ?? 0} /
-          opp {snapshot?.captured.opp ?? 0}
+          {snapshot?.deckCount ?? 0}
         </Text>
         <Text style={styles.status} numberOfLines={1}>
           {!snapshot || !images
@@ -481,37 +539,24 @@ export default function SkiaRenderer({
         <Text style={styles.events} numberOfLines={2}>
           {hint || (snapshot ? describe(snapshot.events) : '')}
         </Text>
-        {/* A fixed-height row, so the button appearing never resizes the canvas. */}
-        <View style={styles.soploRow}>
-          {mine && !busy && snapshot?.ronda && (
-            <Pressable
-              style={styles.ronda}
-              onPress={() => onGameEvent({ type: 'ronda' })}
-            >
-              <Text style={styles.soploText}>Ronda! +2</Text>
-            </Pressable>
-          )}
-          {soploCards.length > 0 && (
-            <Pressable
-              style={styles.soplo}
-              onPress={() => onGameEvent({ type: 'soplo' })}
-            >
-              <Text style={styles.soploText}>
-                Soplo! Take the {soploCards.length} missed card
-                {soploCards.length > 1 ? 's' : ''}
-              </Text>
-            </Pressable>
-          )}
-        </View>
       </View>
+      <ScoreBadge
+        key={`opp${opened}`}
+        name="Opponent"
+        score={shown.scores.opp}
+        color="#ff8a5c"
+        style={styles.theirs}
+        onLayout={measure('opp')}
+      />
       <View
         style={styles.canvasBox}
-        onLayout={(e) =>
+        onLayout={(e) => {
+          measure('table')(e);
           setSize({
             w: e.nativeEvent.layout.width,
             h: e.nativeEvent.layout.height,
-          })
-        }
+          });
+        }}
         onStartShouldSetResponder={() => true}
         onResponderGrant={(e) =>
           onTouchStart(e.nativeEvent.locationX, e.nativeEvent.locationY)
@@ -571,8 +616,73 @@ export default function SkiaRenderer({
               />
             ))}
         </Canvas>
-        <Banner text={banner.text} id={banner.id} />
+        {layout &&
+          (['opp', 'me'] as const).map((side) =>
+            // no pile, no number: a new round clears them before it is dealt
+            shown.captured[side] > 0 &&
+            layout.piles.some((p) => p.id === `pile${side}`) ? (
+              <View
+                key={side}
+                pointerEvents="none"
+                style={[
+                  styles.count,
+                  {
+                    left: layout.geometry.pile[side].x - COUNT / 2,
+                    top: layout.geometry.pile[side].y - COUNT / 2,
+                  },
+                ]}
+              >
+                <Text style={styles.countText}>{shown.captured[side]}</Text>
+              </View>
+            ) : null
+          )}
+        <Banner text={banner.text} id={banner.id} by={banner.by} />
+        {tally && <RoundTally tally={tally} />}
       </View>
+      {/* A fixed-height row, so a button appearing never resizes the table. */}
+      <View style={styles.bottom} onLayout={measure('bottom')}>
+        <ScoreBadge
+          key={`me${opened}`}
+          name="You"
+          score={shown.scores.me}
+          color="#5ad17a"
+          style={styles.mine}
+        />
+        {mine && !busy && snapshot?.ronda && (
+          <Pressable
+            style={styles.ronda}
+            onPress={() => onGameEvent({ type: 'ronda' })}
+          >
+            <Text style={styles.soploText}>Ronda! +2</Text>
+          </Pressable>
+        )}
+        {soploCards.length > 0 && (
+          <Pressable
+            style={styles.soplo}
+            onPress={() => onGameEvent({ type: 'soplo' })}
+          >
+            <Text style={styles.soploText}>
+              Soplo! Take {soploCards.length}
+            </Text>
+          </Pressable>
+        )}
+      </View>
+      {frames.table && frames.opp && frames.bottom && (
+        <FlyingPoints
+          id={flight.id}
+          points={flight.points}
+          from={{
+            x: frames.table.x + frames.table.width / 2,
+            y:
+              frames.table.y +
+              frames.table.height * (flight.side === 'opp' ? 0.32 : 0.68),
+          }}
+          to={{
+            x: frames.table.x + frames.table.width - 40,
+            y: middle(flight.side === 'opp' ? frames.opp : frames.bottom),
+          }}
+        />
+      )}
     </View>
   );
 }
@@ -580,18 +690,30 @@ export default function SkiaRenderer({
 const styles = StyleSheet.create({
   wrap: { alignSelf: 'stretch', flex: 1 },
   hud: { paddingHorizontal: 16, paddingBottom: 8 },
-  score: { fontSize: 18, fontWeight: '600' },
-  meta: { color: '#555', marginTop: 2 },
+  meta: { color: '#555' },
   status: { marginTop: 4, fontWeight: '600' },
   // Room for two lines, so a longer text does not resize the table.
   events: { color: '#555', lineHeight: 18, minHeight: 36, marginTop: 2 },
-  soploRow: {
+  theirs: { marginHorizontal: 12, marginBottom: 6 },
+  mine: { flex: 1 },
+  bottom: {
     height: 44,
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
     gap: 8,
+    marginHorizontal: 12,
+    marginBottom: 12,
   },
+  count: {
+    position: 'absolute',
+    width: COUNT,
+    height: COUNT,
+    borderRadius: COUNT / 2,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'rgba(22,32,42,0.9)',
+  },
+  countText: { color: '#fff', fontSize: 16, fontWeight: '800' },
   ronda: {
     paddingHorizontal: 14,
     paddingVertical: 8,
@@ -599,12 +721,11 @@ const styles = StyleSheet.create({
     backgroundColor: '#6fd1ff',
   },
   soplo: {
-    alignSelf: 'flex-start',
     paddingHorizontal: 14,
     paddingVertical: 8,
     borderRadius: 8,
     backgroundColor: '#ff9f1c',
   },
   soploText: { fontWeight: '700', color: '#222' },
-  canvasBox: { flex: 1, marginHorizontal: 12, marginBottom: 12 },
+  canvasBox: { flex: 1, marginHorizontal: 12, marginBottom: 6 },
 });

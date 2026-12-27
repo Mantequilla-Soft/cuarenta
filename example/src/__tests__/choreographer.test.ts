@@ -193,6 +193,22 @@ describe('choreographer', () => {
     expect(outlined).toEqual(['x,y', '', 'x,y', '']);
   });
 
+  it('reports points once, and the tally until a phase without one', async () => {
+    const said: string[] = [];
+    const { c } = setup(undefined, {
+      onPoints: (side, n) => said.push(`${side}+${n}`),
+      onTally: (t) => said.push(t ? 'tally' : 'none'),
+    });
+    const zero = { me: 0, opp: 0 };
+    const tally = { cards: zero, bonus: zero, scores: zero };
+    c.play([{ ops: [], ms: 100, by: 'me', points: 6, tally }], [], 1);
+    await advance(500);
+    expect(said).toEqual(['me+6', 'tally']); // still up while nothing happens
+    c.play([phase('a', 100)], [], 2);
+    await advance(0);
+    expect(said).toEqual(['me+6', 'tally', 'none']);
+  });
+
   it('leaves the card under the finger alone, unless it is leaving', async () => {
     const { c, log } = setup(undefined, { held: () => 'a' });
     c.play([phase('a', 100)], [target('a')], 1);
