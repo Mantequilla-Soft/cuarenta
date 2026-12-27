@@ -103,6 +103,36 @@ export interface ServeOptions {
   /** Take the client address from X-Forwarded-For. Only behind a proxy you control. */
   trustProxy?: boolean;
   log?: (line: string) => void;
+  /** How often a quiet stream sends a comment, so proxies keep it open. Default 20 s. */
+  heartbeatMs?: number;
+  /** A stream is ended after this long; the client reconnects with a fresh token. Default 30 min. */
+  streamMs?: number;
+}
+
+function sendStream(
+  req: IncomingMessage,
+  res: ServerResponse,
+  start: NonNullable<HttpResponse['stream']>,
+  opts: ServeOptions
+) {
+  if (req.socket.destroyed) return; // gone before we answered
+  res.writeHead(200, {
+    'content-type': 'text/event-stream',
+    'cache-control': 'no-store',
+    'x-accel-buffering': 'no', // nginx: pass events on at once
+  });
+  res.write(': connected\n\n');
+  const stop = start(() => res.write('data: changed\n\n'));
+  const beat = setInterval(
+    () => res.write(': still here\n\n'),
+    opts.heartbeatMs ?? 20_000
+  );
+  const life = setTimeout(() => res.end(), opts.streamMs ?? 30 * 60_000);
+  res.on('close', () => {
+    clearInterval(beat);
+    clearTimeout(life);
+    stop();
+  });
 }
 
 /** The thin Node adapter: parse the request, call the API, write the JSON answer. */
@@ -140,6 +170,7 @@ export function serve(api: Api, opts: ServeOptions = {}): Server {
       oversize = e instanceof AuthError && e.message === 'body too large';
       out = errorResponse(e, opts.log);
     }
+    if (out.stream) return sendStream(req, res, out.stream, opts);
     res.writeHead(out.status, {
       'content-type': 'application/json',
       'cache-control': 'no-store',

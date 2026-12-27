@@ -67,6 +67,8 @@ function shutdown(signal: string) {
     offers.close();
     process.exit(0);
   });
+  // Streams never finish by themselves; everything else has by then.
+  setTimeout(() => server.closeAllConnections(), 500).unref();
   setTimeout(() => process.exit(1), 5_000).unref(); // do not hang on open connections
 }
 process.on('SIGINT', () => shutdown('SIGINT'));

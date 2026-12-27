@@ -23,7 +23,7 @@ import { Banner } from './Banner';
 import { CARD_SOURCES } from './cardImages';
 import { createChoreographer } from './choreographer';
 import { planChoreography } from './choreography';
-import { SpriteView } from './SpriteView';
+import { SpriteOutline, SpriteView } from './SpriteView';
 import { createSpriteStore } from './sprites';
 import type { Pt } from './choreography';
 import {
@@ -126,6 +126,8 @@ export default function SkiaRenderer({
   const [preselected, setPreselected] = useState<string[]>([]);
   /** Table cards the dragged card is currently lying on. */
   const [covered, setCovered] = useState<string[]>([]);
+  /** Cards the opponent is taking, outlined just before they go. */
+  const [taking, setTaking] = useState<readonly string[]>([]);
   const [dragId, setDragId] = useState<string | null>(null);
   const [hint, setHint] = useState('');
   const [busy, setBusy] = useState(false);
@@ -215,6 +217,7 @@ export default function SkiaRenderer({
       createChoreographer(store, {
         onBanner: (text) => setBanner((b) => ({ text, id: b.id + 1 })),
         onBusy: setBusy,
+        onHighlight: setTaking,
         onDone: (doneSeq) => {
           if (doneSeq !== null) {
             onGameEventRef.current({ type: 'animationsDone', seq: doneSeq });
@@ -320,7 +323,8 @@ export default function SkiaRenderer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [preselected, slotVersion]);
 
-  // Draw order: live sprites by layer, the dragged card on top, then sprites that are leaving.
+  // Draw order: live sprites by layer, the dragged card on top, then sprites that are leaving,
+  // last of all the card that takes the others, so it is seen landing on them.
   const order = useMemo(() => {
     if (!layout) return [];
     const live = targetsFromLayout(layout).map((t) => t.id);
@@ -328,11 +332,17 @@ export default function SkiaRenderer({
     const ordered = dragId
       ? [...live.filter((id) => id !== dragId), dragId]
       : live;
+    const capture = snapshot?.events.find((e) => e.type === 'capture');
+    const taker = capture?.type === 'capture' ? capture.card : null;
+    const leaving = store.sprites
+      .map((sp) => sp.id)
+      .filter((id) => !liveSet.has(id) && id !== taker);
     return [
       ...ordered,
-      ...store.sprites.map((sp) => sp.id).filter((id) => !liveSet.has(id)),
+      ...leaving,
+      ...(taker && !liveSet.has(taker) ? [taker] : []),
     ];
-  }, [layout, store, dragId]);
+  }, [layout, store, dragId, snapshot]);
 
   // ---- touch: drag a hand card into the playing area, tap table cards to mark them ----
   // The rules of the gesture live in touchLogic.ts; this only applies its results.
@@ -550,6 +560,16 @@ export default function SkiaRenderer({
             })}
           {soploCards.map((id) => outline(id, '#ff9f1c'))}
           {covered.map((id) => outline(id, '#ffd54a'))}
+          {layout &&
+            taking.map((id) => (
+              <SpriteOutline
+                key={`taking-${id}`}
+                sprite={store.get(id)}
+                w={layout.artW}
+                h={layout.artH}
+                color="#ffd54a"
+              />
+            ))}
         </Canvas>
         <Banner text={banner.text} id={banner.id} />
       </View>

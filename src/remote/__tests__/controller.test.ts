@@ -7,7 +7,7 @@ import {
   jest,
 } from '@jest/globals';
 import type { Snapshot } from '../../game';
-import { ApiError } from '../client';
+import { ApiError, type GameWatcher } from '../client';
 import {
   type RemoteGameApi,
   RemoteGameController,
@@ -335,5 +335,72 @@ describe('RemoteGameController', () => {
       error: { code: 'not_found' },
     });
     c.stop();
+  });
+
+  describe('with a server that pushes', () => {
+    const pushing = (initial: number, turnMine: boolean) => {
+      const { s, api } = fakeServer(initial, turnMine);
+      const watchers: GameWatcher[] = [];
+      const stopped: number[] = [];
+      api.watch = (_id, w) => {
+        const n = watchers.push(w) - 1;
+        return () => stopped.push(n);
+      };
+      return { s, api, watchers, stopped };
+    };
+
+    it("shows the opponent's move at once, and polls slowly while connected", async () => {
+      const { s, api, watchers } = pushing(1, false);
+      const c = make(api, { pollMs: 1000 });
+      await c.start();
+      watchers[0]!.onLive(true);
+      s.snaps.push(snap(2));
+      watchers[0]!.onChange();
+      await flush();
+      expect(last().snapshot?.seq).toBe(2);
+      const n = s.calls.length;
+      await jest.advanceTimersByTimeAsync(3900);
+      expect(s.calls.length).toBe(n);
+      watchers[0]!.onLive(false);
+      await jest.advanceTimersByTimeAsync(1000);
+      expect(s.calls.length).toBe(n + 1);
+      c.stop();
+    });
+
+    it('stops watching in the background, when finished and when closed', async () => {
+      const { s, api, watchers, stopped } = pushing(1, false);
+      const c = make(api);
+      await c.start();
+      c.pause();
+      expect(stopped).toEqual([0]);
+      await c.refresh();
+      expect(watchers).toHaveLength(2);
+      s.status = 'finished';
+      watchers[1]!.onChange();
+      await flush();
+      expect(stopped).toEqual([0, 1]);
+      await c.refresh();
+      expect(watchers).toHaveLength(2);
+      c.stop();
+    });
+
+    it('a slow answer does not bring back an older view of the game', async () => {
+      const { api, watchers } = pushing(1, false);
+      const c = make(api);
+      await c.start();
+      const real = api.updates;
+      const at = (updatedAt: number, yourTurn: boolean) => async () => {
+        const u = await real('g1', 1);
+        return { ...u, game: { ...u.game, updatedAt, yourTurn } };
+      };
+      api.updates = at(20, true);
+      watchers[0]!.onChange();
+      await flush();
+      api.updates = at(10, false);
+      watchers[0]!.onChange();
+      await flush();
+      expect(last().game).toMatchObject({ updatedAt: 20, yourTurn: true });
+      c.stop();
+    });
   });
 });

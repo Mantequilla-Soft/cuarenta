@@ -1,5 +1,6 @@
-import { describe, expect, it, jest } from '@jest/globals';
+import { afterEach, describe, expect, it, jest } from '@jest/globals';
 import { ApiError, CuarentaClient } from '../client';
+import type { OpenStream } from '../stream';
 
 type Call = { url: string; init: any };
 
@@ -28,15 +29,21 @@ function setup(opts: { ttlMs?: number } = {}) {
       r = routes[path]?.(init) ?? { status: 404, body: { error: 'not_found' } };
     return { status: r.status, json: async () => r.body } as Response;
   }) as unknown as typeof fetch;
+  const streams: Parameters<OpenStream>[0][] = [];
+  const closed: number[] = [];
   const sign = jest.fn(async (c: string) => `sig-of-${c}`);
   const client = new CuarentaClient({
     baseUrl: 'https://x.test/cuarenta/',
     username: 'alice',
     sign,
     fetch: fetchFake,
+    stream: (o) => {
+      const n = streams.push(o) - 1;
+      return () => closed.push(n);
+    },
     now: () => clock.t,
   });
-  return { client, clock, calls, routes, sign };
+  return { client, clock, calls, routes, sign, streams, closed };
 }
 const authPaths = (calls: Call[]) =>
   calls.filter((c) => c.url.includes('/auth/')).length;
@@ -152,5 +159,72 @@ describe('CuarentaClient login', () => {
       ['POST', '/lobby/codes/join', { code: 'abc-def' }],
       ['POST', '/lobby/challenges/c%2F1/accept', {}],
     ]);
+  });
+});
+
+describe('CuarentaClient.watch', () => {
+  const start = async () => {
+    jest.useFakeTimers();
+    const t = setup();
+    const log: string[] = [];
+    const stop = t.client.watch('g1', {
+      onChange: () => log.push('change'),
+      onLive: (l) => log.push(l ? 'live' : 'lost'),
+    });
+    await jest.advanceTimersByTimeAsync(0);
+    return { ...t, log, stop };
+  };
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it('signs in, opens the stream, and passes changes on (one on opening, to catch up)', async () => {
+    const { streams, log } = await start();
+    expect(streams[0]).toMatchObject({
+      url: 'https://x.test/cuarenta/games/g1/stream',
+      token: 't1',
+    });
+    streams[0]!.onOpen();
+    streams[0]!.onEvent();
+    expect(log).toEqual(['live', 'change', 'change']);
+  });
+
+  it('reconnects when the stream is lost, waiting longer each time', async () => {
+    const { streams, log } = await start();
+    streams[0]!.onOpen();
+    streams[0]!.onClose(0);
+    expect(log.at(-1)).toBe('lost');
+    await jest.advanceTimersByTimeAsync(1000);
+    expect(streams).toHaveLength(2);
+    streams[1]!.onClose(0);
+    await jest.advanceTimersByTimeAsync(1999);
+    expect(streams).toHaveLength(2);
+    await jest.advanceTimersByTimeAsync(1);
+    expect(streams).toHaveLength(3);
+  });
+
+  it('signs in again when the token is refused', async () => {
+    const { streams } = await start();
+    streams[0]!.onClose(401);
+    await jest.advanceTimersByTimeAsync(1000);
+    expect(streams[1]!.token).toBe('t2');
+  });
+
+  it('gives up on a server without streams', async () => {
+    const { streams } = await start();
+    streams[0]!.onClose(404);
+    await jest.advanceTimersByTimeAsync(120_000);
+    expect(streams).toHaveLength(1);
+  });
+
+  it('stopping closes the stream, or the attempt to reopen it', async () => {
+    const a = await start();
+    a.stop();
+    expect(a.closed).toEqual([0]);
+    const b = await start();
+    b.streams[0]!.onClose(0);
+    b.stop();
+    await jest.advanceTimersByTimeAsync(120_000);
+    expect(b.streams).toHaveLength(1);
   });
 });

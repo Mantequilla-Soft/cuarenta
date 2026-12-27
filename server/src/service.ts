@@ -79,6 +79,7 @@ export class GameService {
   private random: () => number;
   private newId: () => string;
   private cache = new Map<string, Match>();
+  private watchers = new Map<string, Set<() => void>>();
 
   constructor(opts: ServiceOptions) {
     this.store = opts.store;
@@ -132,6 +133,20 @@ export class GameService {
     return { snapshots, game: this.view(record, normalizeAccount(account)) };
   }
 
+  /** Calls `onChange` after every change to the game, until the returned function is called. */
+  watch(id: string, account: string, onChange: () => void): () => void {
+    const { record } = this.load(id);
+    this.seatOf(record, account);
+    const watchers = this.watchers.get(id) ?? new Set();
+    this.watchers.set(id, watchers);
+    watchers.add(onChange);
+    return () => {
+      watchers.delete(onChange);
+      if (watchers.size === 0 && this.watchers.get(id) === watchers)
+        this.watchers.delete(id);
+    };
+  }
+
   submit(id: string, account: string, action: WireAction): GameView {
     const { record, match } = this.load(id);
     const seat = this.seatOf(record, account);
@@ -161,7 +176,7 @@ export class GameService {
     } else {
       record.deadline = now + this.turnMs;
     }
-    this.store.update(record);
+    this.save(record);
     return this.view(record, normalizeAccount(account));
   }
 
@@ -170,7 +185,7 @@ export class GameService {
     const seat = this.seatOf(record, account);
     if (record.status !== 'active') throw new ServiceError('game_over');
     this.finish(record, seat === 0 ? 1 : 0, 'resign', this.now());
-    this.store.update(record);
+    this.save(record);
     return this.view(record, normalizeAccount(account));
   }
 
@@ -183,7 +198,7 @@ export class GameService {
       const loser = match.toMove;
       if (loser === null) continue;
       this.finish(record, loser === 0 ? 1 : 0, 'timeout', now);
-      this.store.update(record);
+      this.save(record);
       n += 1;
     }
     return n;
@@ -200,6 +215,12 @@ export class GameService {
   }
 
   // ---- internals ----
+
+  /** Store a change, then tell whoever is watching the game. */
+  private save(record: GameRecord) {
+    this.store.update(record);
+    for (const tell of [...(this.watchers.get(record.id) ?? [])]) tell();
+  }
 
   private finish(
     record: GameRecord,

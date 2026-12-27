@@ -10,6 +10,8 @@ import type { SpriteTarget } from './spritePlan';
 export interface ChoreographerHooks {
   onBanner(text: string): void;
   onBusy(busy: boolean): void;
+  /** The cards to outline from now on; empty for none. */
+  onHighlight?(ids: readonly string[]): void;
   /** Everything queued up to and including `seq` has finished (or been snapped to). */
   onDone(seq: number | null): void;
   /** The card under the player's finger, if any: animations leave it alone. */
@@ -76,6 +78,13 @@ export function createChoreographer(
       void Promise.all(tweens).then(part);
     });
 
+  let highlighted: readonly string[] = [];
+  const highlight = (ids: readonly string[]) => {
+    if (ids.length === 0 && highlighted.length === 0) return;
+    highlighted = ids;
+    hooks.onHighlight?.(ids);
+  };
+
   async function pump() {
     if (running) return;
     running = true;
@@ -92,12 +101,14 @@ export function createChoreographer(
         if (disposed || mine !== generation) break;
         const phase = queue.length > 1 ? faster(planned, CATCH_UP) : planned;
         if (phase.banner) hooks.onBanner(phase.banner);
+        highlight(phase.highlight ?? []);
         const skip = held();
         const tweens = phase.ops
           .filter((op) => op.id !== skip)
           .map((op) => store.run(op));
         if (phase.ms > 0) await phaseEnd(phase.ms, tweens);
       }
+      if (!disposed) highlight([]);
       if (disposed || mine !== generation) continue; // skipTo already settled the scene
       store.snapTo(job.final, held()); // guarantee the exact end state
       hooks.onDone(job.seq);

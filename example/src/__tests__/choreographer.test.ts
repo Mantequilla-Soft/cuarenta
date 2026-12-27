@@ -172,6 +172,27 @@ describe('choreographer', () => {
     expect(done).toEqual([1]);
   });
 
+  it('outlines cards for their phase only, also when it is cut short', async () => {
+    const outlined: string[] = [];
+    const { c } = setup(undefined, {
+      onHighlight: (ids) => outlined.push(ids.join(',')),
+    });
+    const lit = { ...phase('a', 100), highlight: ['x', 'y'] };
+    c.play([phase('b', 100), lit, phase('c', 100)], [], 1);
+    await advance(0);
+    expect(outlined).toEqual([]);
+    await advance(100);
+    expect(outlined).toEqual(['x,y']);
+    await advance(100);
+    expect(outlined).toEqual(['x,y', '']);
+    await advance(100);
+    c.play([lit], [], 2);
+    await advance(50);
+    c.snap([], 3);
+    await advance(0);
+    expect(outlined).toEqual(['x,y', '', 'x,y', '']);
+  });
+
   it('leaves the card under the finger alone, unless it is leaving', async () => {
     const { c, log } = setup(undefined, { held: () => 'a' });
     c.play([phase('a', 100)], [target('a')], 1);

@@ -17,6 +17,11 @@ export interface HttpRequest {
 export interface HttpResponse {
   status: number;
   body: unknown;
+  /**
+   * Keep the connection open and send server-sent events instead of `body`. Called once with a
+   * function that sends an event; returns what to do when the client has gone.
+   */
+  stream?: (send: () => void) => () => void;
 }
 
 /** What a handler is given. Authenticated handlers also get who is calling. */
@@ -70,6 +75,10 @@ export const userRoute = (
 ): Route => ({ method, path, access: 'user', handler });
 
 export const ok = (body: unknown): HttpResponse => ({ status: 200, body });
+
+export const stream = (
+  start: NonNullable<HttpResponse['stream']>
+): HttpResponse => ({ status: 200, body: null, stream: start });
 
 /** How errors from the game service look on the wire. */
 const SERVICE_STATUS: Record<string, number> = {
