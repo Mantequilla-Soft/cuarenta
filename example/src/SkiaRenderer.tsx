@@ -92,6 +92,9 @@ function describe(events: SnapshotEvent[]): string {
   return parts.join(' · ');
 }
 
+/** How long a card takes to return to the hand. */
+const SNAP_BACK_MS = 220;
+
 /** Hand cards that cannot be played right now are drawn dim. */
 const dimmedOf = (
   snapshot: Snapshot,
@@ -108,7 +111,8 @@ const dimmedOf = (
 /**
  * Skia renderer. Every card is a persistent sprite. Each snapshot is turned into a choreography
  * (deal, play, capture sweep, flourishes) from its events, and animations queue so an update that
- * arrives mid-animation waits its turn. If the renderer misses updates it snaps to the snapshot.
+ * arrives mid-animation waits its turn. Cards only appear in place when a game is first opened;
+ * a missed update or a new screen size makes them glide to where they belong.
  * It never imports the rules engine, only the snapshot and the card-id helpers.
  */
 export default function SkiaRenderer({
@@ -156,8 +160,8 @@ export default function SkiaRenderer({
 
   // A new snapshot (opponent moved, move accepted or rejected) clears any half-made choice.
   useEffect(() => {
-    setPreselected([]);
-    setCovered([]);
+    setPreselected((p) => (p.length > 0 ? [] : p));
+    setCovered((c) => (c.length > 0 ? [] : c));
     setHint('');
   }, [snapshot]);
 
@@ -216,6 +220,7 @@ export default function SkiaRenderer({
             onGameEventRef.current({ type: 'animationsDone', seq: doneSeq });
           }
         },
+        held: () => (drag.current?.moved ? drag.current.id : null),
       }),
     [store]
   );
@@ -237,56 +242,62 @@ export default function SkiaRenderer({
         (t) => t.id === id
       );
       if (!target) return;
-      store.run({ id, x: target.x, y: target.y, ms: 220 });
+      void store.run({ id, x: target.x, y: target.y, ms: SNAP_BACK_MS });
       store.get(id).scale.value = withTiming(1, { duration: 150 });
     },
     [layout, snapshot, store]
   );
 
   // A new snapshot: plan its animation from its events and queue it.
-  const lastSeq = useRef<number | null>(null);
-  const lastSize = useRef({ w: 0, h: 0 });
+  const last = useRef<Snapshot | null>(null);
   useEffect(() => {
     if (!snapshot || !images || !layout) return;
     const targets = targetsFromLayout(layout, dimmedOf(snapshot, []));
-    const resized =
-      lastSize.current.w !== 0 &&
-      (lastSize.current.w !== size.w || lastSize.current.h !== size.h);
-    const prevSeq = lastSeq.current;
-    lastSize.current = size;
-    lastSeq.current = snapshot.seq;
+    const prev = last.current;
+    last.current = snapshot;
+    const deals = snapshot.events.some((e) => e.type === 'deal');
 
-    if (resized) {
+    if (snapshot.seq === 0 && snapshot !== prev && deals) {
+      choreo.reset(); // a new game: start from an empty table and deal
+    } else if (!prev) {
+      if (__DEV__) console.log(`[cards] placed at seq ${snapshot.seq}: opened`);
       choreo.snap(targets, snapshot.seq);
       return;
+    } else if (__DEV__ && snapshot.seq > prev.seq + 1) {
+      console.log(`[cards] missed updates: ${prev.seq} -> ${snapshot.seq}`);
     }
-    if (snapshot.seq === 0) {
-      choreo.reset(); // a new game: start from an empty table and deal
-    } else if (
-      prevSeq === null ||
-      snapshot.seq < prevSeq ||
-      snapshot.seq > prevSeq + 1
-    ) {
-      choreo.snap(targets, snapshot.seq); // missed updates: trust the snapshot
-      return;
-    }
-    choreo.play(
-      planChoreography({
-        events: snapshot.seq === prevSeq ? [] : snapshot.events,
-        prev: choreo.expected,
-        next: targets,
-        geo: layout.geometry,
-        animate: true,
-      }),
-      targets,
-      snapshot.seq
-    );
+
+    const events = snapshot === prev ? [] : snapshot.events;
+    const drop = events.find((e) => e.type === 'drop');
+    const phases = planChoreography({
+      events,
+      prev: choreo.expected,
+      next: targets,
+      geo: {
+        ...layout.geometry,
+        table:
+          (drop?.type === 'drop' && idealsRef.current[drop.card]) ||
+          layout.geometry.table,
+      },
+      ...(prev ? { captured: prev.captured } : {}),
+      animate: true,
+    });
 
     // The move we sent was refused (the snapshot still has the card): put it back.
     const sent = restoreAfter.current;
     restoreAfter.current = null;
-    if (sent && snapshot.hand.some((c) => c.id === sent)) snapBack(sent);
-    // snapBack changes with layout; this only runs for a new snapshot or size.
+    const home =
+      sent && snapshot.hand.some((c) => c.id === sent)
+        ? targets.find((t) => t.id === sent)
+        : undefined;
+    if (home) {
+      phases.unshift({
+        ops: [{ id: home.id, x: home.x, y: home.y, ms: SNAP_BACK_MS }],
+        ms: SNAP_BACK_MS,
+      });
+    }
+    choreo.play(phases, targets, snapshot.seq);
+    // Only for a new snapshot or size: layout also changes when a table card is moved.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [snapshot, size, images, choreo]);
 
@@ -439,16 +450,16 @@ export default function SkiaRenderer({
   return (
     <View style={[styles.wrap, style]}>
       <View style={styles.hud}>
-        <Text style={styles.score}>
+        <Text style={styles.score} numberOfLines={1}>
           Opponent {snapshot?.scores.opp ?? 0} · You {snapshot?.scores.me ?? 0}
         </Text>
-        <Text style={styles.meta}>
+        <Text style={styles.meta} numberOfLines={1}>
           Round {snapshot?.round ?? 1} ·{' '}
           {snapshot?.dealer === 'me' ? 'You deal' : 'Opponent deals'} · Deck{' '}
           {snapshot?.deckCount ?? 0} · Taken: you {snapshot?.captured.me ?? 0} /
           opp {snapshot?.captured.opp ?? 0}
         </Text>
-        <Text style={styles.status}>
+        <Text style={styles.status} numberOfLines={1}>
           {!snapshot || !images
             ? 'Loading…'
             : over
@@ -552,7 +563,8 @@ const styles = StyleSheet.create({
   score: { fontSize: 18, fontWeight: '600' },
   meta: { color: '#555', marginTop: 2 },
   status: { marginTop: 4, fontWeight: '600' },
-  events: { color: '#555', minHeight: 34, marginTop: 2 },
+  // Room for two lines, so a longer text does not resize the table.
+  events: { color: '#555', lineHeight: 18, minHeight: 36, marginTop: 2 },
   soploRow: {
     height: 44,
     flexDirection: 'row',

@@ -50,6 +50,8 @@ export interface TableLayout {
   geometry: {
     deck: { x: number; y: number };
     pile: Record<Side, { x: number; y: number }>;
+    /** Free space for a card that is played and swept away in the same update. */
+    table: { x: number; y: number };
   };
 }
 
@@ -305,6 +307,19 @@ export function computeLayout(
     obstacles,
     input.ideals
   );
+  const cardAt = (c: Pt): Rect => ({
+    x: c.x - artW / 2,
+    y: c.y - artH / 2,
+    w: artW,
+    h: artH,
+  });
+  const passing = findFreeSpot(
+    area,
+    artW,
+    artH,
+    [...obstacles, ...Object.values(input.slots ?? {}).map(cardAt)],
+    { x: area.x + area.w / 2, y: area.y + area.h / 2 }
+  );
   const table = Object.keys(slots).map((id) =>
     place(id, slots[id]!.x - artW / 2, slots[id]!.y - artH / 2, artW, false)
   );
@@ -324,6 +339,7 @@ export function computeLayout(
     geometry: {
       deck: { x: deckLeft + artW / 2, y: tableCenterY },
       pile: { me: pileCenter('me'), opp: pileCenter('opp') },
+      table: passing,
     },
   };
 }

@@ -6,25 +6,32 @@ import {
   it,
   jest,
 } from '@jest/globals';
-import { createChoreographer } from '../choreographer';
+import { type ChoreographerHooks, createChoreographer } from '../choreographer';
 import type { Op, Phase } from '../choreography';
 import type { SpriteStore } from '../sprites';
 import type { SpriteTarget } from '../spritePlan';
 
 /** A store that only records what it was asked to do. */
-function fakeStore() {
+function fakeStore(tween: (op: Op) => Promise<void>) {
   const log: string[] = [];
+  const ran: Op[] = [];
   const store = {
     sprites: [],
     get: () => {
       throw new Error('unused');
     },
-    run: (op: Op) => log.push(`run:${op.id}`),
-    snapTo: (targets: readonly SpriteTarget[]) =>
-      log.push(`snap:${targets.map((t) => t.id).join(',')}`),
+    run: (op: Op) => {
+      log.push(`run:${op.id}`);
+      ran.push(op);
+      return tween(op);
+    },
+    snapTo: (targets: readonly SpriteTarget[], held?: string | null) =>
+      log.push(
+        `snap:${targets.map((t) => t.id).join(',')}${held ? ` held:${held}` : ''}`
+      ),
     dispose: () => {},
   } as unknown as SpriteStore;
-  return { store, log };
+  return { store, log, ran };
 }
 
 const phase = (id: string, ms: number, banner?: string): Phase => ({
@@ -34,8 +41,11 @@ const phase = (id: string, ms: number, banner?: string): Phase => ({
 });
 const target = (id: string): SpriteTarget => ({ id, x: 0, y: 0, opacity: 1 });
 
-function setup() {
-  const { store, log } = fakeStore();
+function setup(
+  tween: (op: Op) => Promise<void> = () => Promise.resolve(),
+  extra: Partial<ChoreographerHooks> = {}
+) {
+  const { store, log, ran } = fakeStore(tween);
   const done: (number | null)[] = [];
   const busy: boolean[] = [];
   const banners: string[] = [];
@@ -43,8 +53,9 @@ function setup() {
     onBanner: (t) => banners.push(t),
     onBusy: (b) => busy.push(b),
     onDone: (s) => done.push(s),
+    ...extra,
   });
-  return { c, log, done, busy, banners };
+  return { c, log, ran, done, busy, banners };
 }
 
 /** Let queued promise callbacks run after advancing fake timers. */
@@ -123,18 +134,52 @@ describe('choreographer', () => {
     expect(c.busy).toBe(false);
   });
 
-  it('skips ahead instead of replaying when too far behind', async () => {
-    const { c, log, done } = setup();
+  it('never skips: when far behind, every job still plays, only faster', async () => {
+    const { c, log, ran, done } = setup();
     for (let seq = 1; seq <= 5; seq++) {
       c.play([phase(`p${seq}`, 100)], [target(`t${seq}`)], seq);
     }
-    await advance(0);
-    // The fifth job found a full queue, so everything jumped to its final state.
-    expect(log).toContain('snap:t5');
-    expect(done).toContain(5);
-    await advance(2000);
-    expect(log.filter((l) => l.startsWith('run:')).length).toBeLessThan(5);
-    expect(done[done.length - 1]).toBe(5);
+    // The first starts at once; the next two have more than one job behind them.
+    await advance(3 * 100 + 2 * 50);
+    expect(log.filter((l) => l.startsWith('run:'))).toEqual(
+      [1, 2, 3, 4, 5].map((n) => `run:p${n}`)
+    );
+    expect(ran.map((o) => o.ms)).toEqual([100, 50, 50, 100, 100]);
+    expect(done).toEqual([1, 2, 3, 4, 5]);
+  });
+
+  it('waits for a tween that ends late before moving on', async () => {
+    const { c, log } = setup(
+      (op) => new Promise((r) => setTimeout(r, op.ms + 80))
+    );
+    c.play([phase('a', 100), phase('b', 100)], [target('x')], 1);
+    await advance(150);
+    expect(log).toEqual(['run:a']);
+    await advance(40);
+    expect(log).toEqual(['run:a', 'run:b']);
+    await advance(150);
+    expect(log).not.toContain('snap:x');
+    await advance(40);
+    expect(log).toContain('snap:x');
+  });
+
+  it('carries on if a tween never reports its end', async () => {
+    const { c, done } = setup(() => new Promise(() => {}));
+    c.play([phase('a', 100)], [target('x')], 1);
+    await advance(300);
+    expect(done).toEqual([]);
+    await advance(400);
+    expect(done).toEqual([1]);
+  });
+
+  it('leaves the card under the finger alone, unless it is leaving', async () => {
+    const { c, log } = setup(undefined, { held: () => 'a' });
+    c.play([phase('a', 100)], [target('a')], 1);
+    await advance(100);
+    expect(log).toEqual(['snap:a held:a']);
+    c.play([phase('a', 100)], [target('x')], 2);
+    await advance(100);
+    expect(log.slice(1)).toEqual(['run:a', 'snap:x']);
   });
 
   it('reset clears the scene and reports no sequence number', () => {

@@ -119,7 +119,7 @@ export type SnapshotEvent =
   | { type: 'gameOver'; winner: Side };
 
 export interface Snapshot {
-  /** Increases by one per applied move. A gap means the renderer missed updates and should snap. */
+  /** Increases by one per applied move. A gap means the renderer missed updates and should catch up. */
   seq: number;
   turn: Side;
   round: number;

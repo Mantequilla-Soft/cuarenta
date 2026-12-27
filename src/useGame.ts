@@ -25,7 +25,8 @@ export interface UseGameOptions {
 
 /**
  * Wires a Session to a renderer. The human sits in seat 0. The hook only translates:
- * session updates → snapshots, renderer `play` events → the human player.
+ * session updates → snapshots, renderer `play` events → the human player. Play starts when the
+ * renderer reports `ready`, so an opponent who goes first does not move before the deal is seen.
  */
 export function useGame(options: UseGameOptions = {}) {
   const { seed, opponent, opponentDelayMs = 700 } = options;
@@ -37,6 +38,8 @@ export function useGame(options: UseGameOptions = {}) {
   const proceed = useRef<(() => void) | null>(null);
   const humanRef = useRef(createHumanPlayer());
   const latest = useRef<Snapshot | null>(null);
+  const ready = useRef(false);
+  const begin = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     const human = createHumanPlayer();
@@ -69,16 +72,26 @@ export function useGame(options: UseGameOptions = {}) {
       latest.current = toSnapshot(u, 0);
       setSnapshot(latest.current);
     });
-    session.run().then(setResult, (e) => {
-      if (!isAbortError(e)) throw e;
-    });
+    begin.current = () => {
+      begin.current = null;
+      session.run().then(setResult, (e) => {
+        if (!isAbortError(e)) throw e;
+      });
+    };
+    if (ready.current) begin.current();
     return () => {
+      begin.current = null;
       unsubscribe();
       session.abort();
     };
   }, [seed, opponent, opponentDelayMs, round]);
 
   const onGameEvent = useCallback((e: RendererEvent) => {
+    if (e.type === 'ready') {
+      ready.current = true;
+      begin.current?.();
+      return;
+    }
     if (e.type !== 'play' && e.type !== 'soplo' && e.type !== 'ronda') return;
     let accepted = false;
     try {

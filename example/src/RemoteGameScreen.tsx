@@ -59,28 +59,34 @@ export default function RemoteGameScreen({
         )}
       </View>
 
-      {error && (
-        <Text style={styles.error} onPress={() => void refresh()}>
-          {errorText(error)} (tap to retry)
-        </Text>
-      )}
-      {loading && !snapshot && (
-        <Text style={styles.mute}>Loading the game…</Text>
-      )}
+      {/* Always one line, and the footer always there, so the table never changes size. */}
+      <Text
+        style={error ? styles.error : styles.mute}
+        numberOfLines={1}
+        onPress={error ? () => void refresh() : undefined}
+      >
+        {error
+          ? `${errorText(error)} (tap to retry)`
+          : loading && !snapshot
+            ? 'Loading the game…'
+            : ' '}
+      </Text>
 
       <SkiaRenderer snapshot={snapshot} onGameEvent={onGameEvent} />
 
-      {finished && game && (
-        <View style={styles.footer}>
-          <Text style={styles.result}>
-            {game.winner === 'me' ? 'You won' : 'You lost'}
-            {game.endReason === 'resign' && ' (resignation)'}
-            {game.endReason === 'timeout' && ' (out of time)'}
-            {snapshot && ` · ${snapshot.scores.me}–${snapshot.scores.opp}`}
-          </Text>
-          <Button title="Back to games" onPress={onClose} />
-        </View>
-      )}
+      <View style={styles.footer}>
+        {finished && game && (
+          <>
+            <Text style={styles.result}>
+              {game.winner === 'me' ? 'You won' : 'You lost'}
+              {game.endReason === 'resign' && ' (resignation)'}
+              {game.endReason === 'timeout' && ' (out of time)'}
+              {snapshot && ` · ${snapshot.scores.me}–${snapshot.scores.opp}`}
+            </Text>
+            <Button title="Back to games" onPress={onClose} />
+          </>
+        )}
+      </View>
     </View>
   );
 }

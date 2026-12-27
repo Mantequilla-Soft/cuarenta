@@ -7,6 +7,7 @@ import {
   withSequence,
   withTiming,
 } from 'react-native-reanimated';
+import { scheduleOnRN } from 'react-native-worklets';
 import {
   cardAssetName,
   cardFromId,
@@ -53,10 +54,16 @@ const EASING: Record<Ease, (t: number) => number> = {
 export interface SpriteStore {
   sprites: Sprite[];
   get(id: string): Sprite;
-  /** Run one operation on a sprite (jump to `from`, then tween to the target values). */
-  run(op: Op): void;
-  /** Put every sprite exactly at its target, instantly; anything else disappears. */
-  snapTo(targets: readonly SpriteTarget[]): void;
+  /**
+   * Run one operation on a sprite (jump to `from`, then tween to the target values). Resolves
+   * when the tween has really ended on the UI thread, or was replaced by another.
+   */
+  run(op: Op): Promise<void>;
+  /**
+   * Put every sprite exactly at its target, instantly; anything else disappears. `held` is a
+   * card under the player's finger: it is left alone.
+   */
+  snapTo(targets: readonly SpriteTarget[], held?: string | null): void;
   dispose(): void;
 }
 
@@ -92,6 +99,22 @@ export function createSpriteStore(
         if (op.from.opacity !== undefined) s.opacity.value = op.from.opacity;
         if (op.from.flip !== undefined) s.flip.value = op.from.flip;
       }
+      let resolve = () => {};
+      const ended = new Promise<void>((r) => {
+        resolve = r;
+      });
+      const finish = () => resolve();
+      const onEnd = () => {
+        'worklet';
+        scheduleOnRN(finish);
+      };
+      // All of an op's tweens end together, so watching one of them is enough.
+      let watching = false;
+      const watch = () => {
+        if (watching) return undefined;
+        watching = true;
+        return onEnd;
+      };
       const set = (v: SharedValue<number>, to: number | undefined) => {
         if (to === undefined) return;
         if (op.ms === 0 && !op.delay) {
@@ -99,10 +122,11 @@ export function createSpriteStore(
           v.value = to;
           return;
         }
-        const tween = withTiming(to, {
-          duration: op.ms,
-          easing: EASING[op.ease ?? 'out'],
-        });
+        const tween = withTiming(
+          to,
+          { duration: op.ms, easing: EASING[op.ease ?? 'out'] },
+          watch()
+        );
         v.value = op.delay ? withDelay(op.delay, tween) : tween;
       };
       set(s.x, op.x);
@@ -115,14 +139,17 @@ export function createSpriteStore(
           op.delay ?? 0,
           withSequence(
             withTiming(op.pulse, { duration: half }),
-            withTiming(1, { duration: half })
+            withTiming(1, { duration: half }, watch())
           )
         );
       }
+      if (!watching) resolve();
+      return ended;
     },
-    snapTo(targets) {
+    snapTo(targets, held) {
       const wanted = new Map(targets.map((t) => [t.id, t]));
       for (const s of sprites) {
+        if (s.id === held) continue;
         for (const v of [s.x, s.y, s.opacity, s.scale, s.flip])
           cancelAnimation(v);
         const t = wanted.get(s.id);

@@ -8,7 +8,7 @@ import type { MoveIds, Snapshot } from './game';
  * native engine interchangeable.
  */
 export type RendererEvent =
-  /** The renderer is mounted and can accept snapshots. */
+  /** The renderer can draw. Required: `useGame` starts play only after this. */
   | { type: 'ready' }
   /** The user played a card (with `take` when choosing a sum capture). */
   | ({ type: 'play' } & MoveIds)

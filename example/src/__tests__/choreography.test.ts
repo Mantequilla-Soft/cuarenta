@@ -12,6 +12,7 @@ import type { SpriteTarget } from '../spritePlan';
 const geo: Geometry = {
   deck: { x: 30, y: 300 },
   pile: { me: { x: 330, y: 380 }, opp: { x: 330, y: 220 } },
+  table: { x: 180, y: 310 },
 };
 const t = (id: string, x: number, y: number, opacity = 1): SpriteTarget => ({
   id,
@@ -122,6 +123,66 @@ describe('plays', () => {
     expect(phases).toHaveLength(1);
     expect(find(phases[0]!.ops, 'clubs_A')).toMatchObject({ x: 340, y: 300 });
     expect(find(phases[0]!.ops, 'hearts_5')).toMatchObject({ x: 250 });
+  });
+});
+
+describe('cards that leave no trace in the next snapshot', () => {
+  const backs = (n: number) =>
+    oppHand(n).map((id, i) => t(id, 100 + i * 20, 40));
+
+  it('the last card before a new deal leaves from the hand, and that back is dealt again', () => {
+    const phases = plan(
+      [{ type: 'drop', by: 'opp', card: 'spades_3' }, { type: 'deal' }],
+      [['opp0', state(150, 40)]],
+      [t('spades_3', 200, 300), ...backs(5)]
+    );
+    const op = find(phases[0]!.ops, 'spades_3')!;
+    expect(op.from).toMatchObject({ x: 150, y: 40 });
+    expect(find(phases[0]!.ops, 'opp0')).toMatchObject({ opacity: 0, ms: 0 });
+    const deal = phases[phases.length - 1]!.ops;
+    expect(deal.map((o) => o.id)).toEqual(oppHand(5));
+    expect(deal[0]!.from).toMatchObject({ ...geo.deck });
+  });
+
+  const lastDrop = (captured: { me: number; opp: number }) =>
+    planChoreography({
+      events: [
+        { type: 'drop', by: 'me', card: 'clubs_A' },
+        {
+          type: 'roundEnd',
+          cardCounts: { me: 18, opp: 22 },
+          majorityWinner: 'opp',
+        },
+      ],
+      prev: states([
+        ['clubs_A', state(100, 560)],
+        ['hearts_5', state(200, 300)],
+      ]),
+      next: [],
+      geo,
+      captured,
+      animate: true,
+    });
+
+  it('the last card of a round is played, then the leftovers go to who gained them', () => {
+    const phases = lastDrop({ me: 18, opp: 20 });
+    expect(phases[0]!.ops[0]).toMatchObject({ id: 'clubs_A', ...geo.table });
+    expect(phases[1]).toMatchObject({ ops: [], ms: TIMING.pause });
+    expect(phases[2]!.ops.map((o) => o.id)).toEqual(['clubs_A', 'hearts_5']);
+    for (const o of phases[2]!.ops)
+      expect(o).toMatchObject({ ...geo.pile.opp, opacity: 0 });
+    expect(phases[3]!.banner).toBe('Round over');
+  });
+
+  it('nobody gained the leftovers: they fade where they are', () => {
+    const phases = lastDrop({ me: 18, opp: 22 });
+    expect(find(phases[0]!.ops, 'hearts_5')).toMatchObject({ opacity: 0 });
+    expect(find(phases[0]!.ops, 'hearts_5')!.x).toBeUndefined();
+  });
+
+  it('a card we never saw arrive comes from the deck', () => {
+    const phases = plan([], [], [t('hearts_5', 200, 300)]);
+    expect(phases[0]!.ops[0]!.from).toMatchObject({ ...geo.deck });
   });
 });
 
