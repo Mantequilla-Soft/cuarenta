@@ -4,6 +4,7 @@ import {
   Group,
   Image,
   MipmapMode,
+  RoundedRect,
   type SkImage,
 } from '@shopify/react-native-skia';
 import { useDerivedValue } from 'react-native-reanimated';
@@ -64,3 +65,35 @@ export const SpriteView = memo(function SpriteView({
     </Group>
   );
 });
+
+/** An outline around a sprite's card, wherever the sprite is. */
+export function SpriteOutline({
+  sprite,
+  w,
+  h,
+  color,
+}: {
+  sprite: Sprite;
+  w: number;
+  h: number;
+  color: string;
+}) {
+  const transform = useDerivedValue(() => [
+    { translateX: sprite.x.value },
+    { translateY: sprite.y.value },
+  ]);
+  return (
+    <Group transform={transform}>
+      <RoundedRect
+        x={-w / 2 - 2}
+        y={-h / 2 - 2}
+        width={w + 4}
+        height={h + 4}
+        r={4}
+        color={color}
+        style="stroke"
+        strokeWidth={3}
+      />
+    </Group>
+  );
+}

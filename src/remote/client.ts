@@ -1,4 +1,5 @@
 import type { MoveIds } from '../game';
+import { type OpenStream, openXhrStream } from './stream';
 import type {
   ChallengeResult,
   CodeView,
@@ -32,11 +33,22 @@ export interface ClientOptions {
    */
   sign: (challenge: string) => Promise<string>;
   fetch?: typeof fetch;
+  /** How to open an event stream; tests pass a fake. */
+  stream?: OpenStream;
   now?: () => number;
 }
 
 /** A token this close to expiring is replaced before use. */
 const REFRESH_MARGIN_MS = 60_000;
+/** Wait between attempts to reopen a lost stream: doubles from the first to the second. */
+const RECONNECT_MS = [1_000, 30_000] as const;
+
+export interface GameWatcher {
+  /** The game changed, or may have while we were not connected: ask for updates. */
+  onChange: () => void;
+  /** Whether changes are being pushed right now. */
+  onLive: (live: boolean) => void;
+}
 
 /**
  * The server's API with login handled: the token is minted on first use, cached, and re-signed
@@ -82,6 +94,56 @@ export class CuarentaClient {
   ronda = (id: string) =>
     this.post<GameView>(`/games/${enc(id)}/actions`, { ronda: true });
   resign = (id: string) => this.post<GameView>(`/games/${enc(id)}/resign`);
+
+  /**
+   * Be told when a game changes, reconnecting as needed, until the returned function is called.
+   * Gives up quietly if the server has no such stream or game: polling still works.
+   */
+  watch = (id: string, { onChange, onLive }: GameWatcher): (() => void) => {
+    const open = this.opts.stream ?? openXhrStream;
+    let stopped = false;
+    let close: (() => void) | null = null;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let wait: number = RECONNECT_MS[0];
+
+    const retry = () => {
+      if (stopped) return;
+      timer = setTimeout(connect, wait);
+      wait = Math.min(wait * 2, RECONNECT_MS[1]);
+    };
+    const connect = async () => {
+      let token: string;
+      try {
+        token = await this.getToken();
+      } catch {
+        return retry();
+      }
+      if (stopped) return;
+      close = open({
+        url: `${this.base}/games/${enc(id)}/stream`,
+        token,
+        onOpen: () => {
+          wait = RECONNECT_MS[0];
+          onLive(true);
+          onChange();
+        },
+        onEvent: onChange,
+        onClose: (status) => {
+          close = null;
+          onLive(false);
+          if (status === 404 || status === 405) return;
+          if (status === 401 && this.token?.value === token) this.token = null;
+          retry();
+        },
+      });
+    };
+    void connect();
+    return () => {
+      stopped = true;
+      if (timer) clearTimeout(timer);
+      close?.();
+    };
+  };
 
   // ---- lobby ----
   lobby = () => this.get<LobbyView>('/lobby');

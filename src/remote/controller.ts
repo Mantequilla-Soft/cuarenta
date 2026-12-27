@@ -1,7 +1,7 @@
 import type { Snapshot } from '../game';
 import type { RendererEvent } from '../renderer';
 import { moveFromIds } from '../game';
-import { ApiError } from './client';
+import { ApiError, type GameWatcher } from './client';
 import type { GameUpdates, GameView } from './types';
 
 /** The part of `CuarentaClient` a game needs; tests pass a fake. */
@@ -12,6 +12,8 @@ export interface RemoteGameApi {
   soplo(id: string): Promise<GameView>;
   ronda(id: string): Promise<GameView>;
   resign(id: string): Promise<GameView>;
+  /** Push: be told when the game changes. Without it the controller only polls. */
+  watch?(id: string, watcher: GameWatcher): () => void;
 }
 
 export interface RemoteGameState {
@@ -25,9 +27,12 @@ export interface RemoteGameState {
 }
 
 export interface RemoteGameOptions {
-  /** How often to ask for the opponent's move. Default 4 s (4x that on your own turn). */
+  /**
+   * How often to ask for the opponent's move when the server cannot push it. Default 4 s (4x
+   * that on your own turn, or while moves are pushed).
+   */
   pollMs?: number;
-  /** If the renderer never reports an animation done, carry on after this long. Default 4 s. */
+  /** If the renderer never reports an animation done, carry on after this long. Default 6 s. */
   animationTimeoutMs?: number;
   /**
    * The newest `seq` this device already showed. When the game opens, moves after it are
@@ -65,13 +70,17 @@ export class RemoteGameController {
   private stopped = false;
   /** In the background: no polling until `refresh()`. */
   private paused = false;
+  /** Stops watching, while we are. */
+  private unwatch: (() => void) | null = null;
+  /** The server is pushing changes to us right now. */
+  private live = false;
 
   constructor(
     private api: RemoteGameApi,
     private id: string,
     opts: RemoteGameOptions
   ) {
-    this.opts = { pollMs: 4000, animationTimeoutMs: 4000, ...opts };
+    this.opts = { pollMs: 4000, animationTimeoutMs: 6000, ...opts };
   }
 
   get current() {
@@ -103,11 +112,13 @@ export class RemoteGameController {
       this.fail(e);
       this.set({ loading: false });
     }
+    this.watch();
     this.schedulePoll();
   }
 
   stop() {
     this.stopped = true;
+    this.stopWatching();
     if (this.pollTimer) clearTimeout(this.pollTimer);
     if (this.animationTimer) clearTimeout(this.animationTimer);
     this.pollTimer = this.animationTimer = null;
@@ -116,6 +127,7 @@ export class RemoteGameController {
   /** Stop polling while the app is in the background. `refresh()` starts it again. */
   pause() {
     this.paused = true;
+    this.stopWatching();
     if (this.pollTimer) clearTimeout(this.pollTimer);
     this.pollTimer = null;
   }
@@ -126,6 +138,7 @@ export class RemoteGameController {
     this.paused = false;
     if (this.state.snapshot === null) return this.start();
     await this.fetchUpdates();
+    this.watch();
     this.schedulePoll();
   }
 
@@ -141,6 +154,25 @@ export class RemoteGameController {
   }
 
   // ---- internals ----
+
+  private watch() {
+    const { game } = this.state;
+    if (this.unwatch || this.stopped || this.paused) return;
+    if (!this.api.watch || !game || game.status === 'finished') return;
+    this.unwatch = this.api.watch(this.id, {
+      onChange: () => void this.fetchUpdates(),
+      onLive: (live) => {
+        this.live = live;
+        this.schedulePoll();
+      },
+    });
+  }
+
+  private stopWatching() {
+    this.unwatch?.();
+    this.unwatch = null;
+    this.live = false;
+  }
 
   private async submit(e: RendererEvent) {
     const game = this.state.game;
@@ -214,7 +246,10 @@ export class RemoteGameController {
           this.known = s.seq;
         }
       }
-      this.set({ game: out.game, error: null });
+      // Answers can cross on the way: never go back to an older view of the game.
+      const newer = out.game.updatedAt >= (this.state.game?.updatedAt ?? 0);
+      this.set({ ...(newer ? { game: out.game } : {}), error: null });
+      if (this.state.game?.status === 'finished') this.stopWatching();
       this.pump();
     } catch (e) {
       if (!this.stopped) this.fail(e);
@@ -263,7 +298,8 @@ export class RemoteGameController {
         this.animating === null)
     )
       return;
-    const wait = game?.yourTurn ? this.opts.pollMs * 4 : this.opts.pollMs;
+    const wait =
+      game?.yourTurn || this.live ? this.opts.pollMs * 4 : this.opts.pollMs;
     this.pollTimer = setTimeout(async () => {
       this.pollTimer = null;
       if (!this.busy) await this.fetchUpdates();

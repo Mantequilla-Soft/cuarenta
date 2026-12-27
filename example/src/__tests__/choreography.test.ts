@@ -26,7 +26,6 @@ const state = (x: number, y: number, opacity = 1): SpriteState => ({
   opacity,
 });
 const states = (entries: [string, SpriteState][]) => new Map(entries);
-const opsOf = (phases: { ops: Op[] }[]) => phases.flatMap((p) => p.ops);
 const find = (ops: Op[], id: string) => ops.find((o) => o.id === id);
 
 const oppHand = (n: number) => Array.from({ length: n }, (_, i) => `opp${i}`);
@@ -100,13 +99,18 @@ describe('plays', () => {
       prevBase,
       next
     );
-    const op = find(opsOf(phases), 'spades_3')!;
-    expect(op.from).toMatchObject({ x: 140, y: 40, opacity: 1, flip: 0 }); // opp2's old spot
+    // first it comes out of the hand, still face down, and waits
+    expect(phases).toHaveLength(2);
+    const lift = find(phases[0]!.ops, 'spades_3')!;
+    expect(lift.from).toMatchObject({ x: 140, y: 40, opacity: 1, flip: 0 }); // opp2's old spot
+    expect(lift.y).toBeGreaterThan(40);
+    expect(lift.flip).toBeUndefined();
+    expect(phases[0]!.ms).toBe(TIMING.lead);
+    // then it flies, turning over; the neighbours re-centre meanwhile
+    const op = find(phases[1]!.ops, 'spades_3')!;
     expect([op.x, op.y, op.flip]).toEqual([330, 300, 1]);
-    // the leaving back fades and the neighbours re-centre, in the same phase
-    expect(phases).toHaveLength(1);
     expect(find(phases[0]!.ops, 'opp2')).toMatchObject({ opacity: 0 });
-    expect(find(phases[0]!.ops, 'opp0')).toMatchObject({ x: 110 });
+    expect(find(phases[1]!.ops, 'opp0')).toMatchObject({ x: 110 });
   });
 
   it('my drop moves my own sprite and shifts the table in the same phase', () => {
@@ -254,9 +258,24 @@ describe('captures', () => {
     );
     const first = phasesOpp[0]!.ops[0]!;
     expect(first.from).toMatchObject({ x: 140, y: 40, flip: 0 });
-    expect(first.flip).toBe(1);
-    const sweep = phasesOpp[2]!.ops.find((o) => o.id === 'spades_3')!;
+    expect(phasesOpp[1]!.ops[0]!.flip).toBe(1);
+    const sweep = phasesOpp[3]!.ops.find((o) => o.id === 'spades_3')!;
     expect([sweep.x, sweep.y]).toEqual([geo.pile.opp.x, geo.pile.opp.y]);
+  });
+  it('the cards the opponent takes are outlined before they go; mine are not', () => {
+    const p = plan(
+      [{ ...captureMe, by: 'opp', card: 'spades_3' }],
+      [...prev, ['opp2', state(140, 40)]],
+      next
+    );
+    expect(p.map((x) => x.highlight)).toEqual([
+      undefined,
+      undefined,
+      ['hearts_5', 'spades_6'],
+      undefined,
+    ]);
+    expect(p[2]!.ms).toBe(TIMING.oppPause);
+    expect(phases.some((x) => x.highlight)).toBe(false);
   });
   it('a caída shows a banner on the pause and adds no phases', () => {
     const p = plan(
@@ -278,7 +297,7 @@ describe('captures', () => {
       [...prev, ['opp2', state(140, 40)]],
       next
     );
-    expect(p[1]!.banner).toBe('Opponent · Caída +2 · Opponent · Limpia +2');
+    expect(p[2]!.banner).toBe('Opponent · Caída +2 · Opponent · Limpia +2');
   });
 });
 
@@ -317,8 +336,9 @@ describe('soplo', () => {
       prev,
       [t('opp0', 100, 40), t('pileopp', geo.pile.opp.x, geo.pile.opp.y)]
     );
-    expect(phases[0]!.banner).toBe('Opponent · Soplo!');
-    const op = find(phases[0]!.ops, 'hearts_4')!;
+    expect(phases[0]!.highlight).toEqual(['hearts_4']);
+    expect(phases[1]!.banner).toBe('Opponent · Soplo!');
+    const op = find(phases[1]!.ops, 'hearts_4')!;
     expect([op.x, op.y]).toEqual([geo.pile.opp.x, geo.pile.opp.y]);
   });
 });

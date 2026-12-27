@@ -28,6 +28,7 @@ games in SQLite, and logs players in with their Hive posting key.
 | `GET /games`                     | The caller's games: theirs to move first, finished last.                                                                                                                  |
 | `GET /games/:id`                 | One game, as the caller sees it (their hand, never the opponent's).                                                                                                       |
 | `GET /games/:id/updates?after=N` | The snapshots after `seq` N, oldest first, to animate what was missed.                                                                                                    |
+| `GET /games/:id/stream`          | Server-sent events: one `data: changed` each time the game changes. Then ask for `updates`.                                                                               |
 | `POST /games/:id/actions`        | `{ "card": "clubs_7", "take": ["hearts_3"] }`, `{ "soplo": true }` or `{ "ronda": true }` (announce before the first card of a deal if you hold three or more of a rank). |
 | `POST /games/:id/resign`         | Concede.                                                                                                                                                                  |
 
@@ -73,7 +74,7 @@ Behaviour a client can rely on:
 - **Random match.** `seek` pairs the caller with whoever has waited longest; otherwise the caller's
   seek stays open (24 h). Asking again while waiting returns the same seek. When a seek is matched
   the waiting player is _not told_: their next `GET /lobby` shows `seek: null` and the game appears
-  in `GET /games`. Clients should poll `/lobby` and `/games` (WebSocket push comes later).
+  in `GET /games`. Clients should poll `/lobby` and `/games` (only games are pushed so far, see `/games/:id/stream`).
 - **Challenge.** Open for 7 days, at most 10 open per player. Challenging the same person again
   returns the existing challenge. If they had already challenged you, your call _is_ the
   acceptance and answers `matched`. There is no check that the account exists on Hive.

@@ -15,7 +15,7 @@ first, then `src/game/RULES.md` (the rules as implemented) and `server/README.md
   Snapie's `/api/chat/auth/*`), games in SQLite, per-viewer snapshots, 48 h turn timer, and the
   lobby (random match, challenge by Hive name, private codes). 320+ tests. **Deployed** at
   `https://menosoft.xyz/cuarenta` (see "Deployment"); dev mode still works locally.
-- **Not built:** a client for the server, WebSockets, notifications, ratings.
+- **Not built:** pushing lobby matches, notifications, ratings.
 - `src/CuarentaView` (SpriteKit, iOS only) stays in the library as an escape hatch. The example
   does not use it.
 
@@ -111,7 +111,8 @@ Goal: play a real game against another account from the example app.
 - `CuarentaClient`: the whole API with login handled. You give it `baseUrl`, `username` and
   `sign(challenge) => hexSignature`; it signs in on first use, re-signs a minute before expiry,
   shares one login between concurrent calls, and retries once after a 401. Games and lobby calls.
-- `RemoteGameController` (no React): loads a game, polls (4 s, 4x slower on your turn, none once
+- `RemoteGameController` (no React): loads a game, is told of changes by the server's
+  event stream and also polls (4 s; 4x slower on your turn or while the stream is up; none once
   finished), sends moves, and feeds snapshots to the renderer **one at a time** after each
   `animationsDone`, so moves made while away play out in order. Takes `lastSeenSeq` to replay what
   you missed. A refused or out-of-turn move puts the dragged card back and reports `error`.
@@ -144,7 +145,9 @@ mismatch breaks replay.
    through `--key-env` on their own machine, from `server/`:
    `yarn client token <name> --url https://menosoft.xyz/cuarenta --key-env HIVE_KEY`.
    Never ask for or handle a key.
-3. **Live updates:** WebSockets (`ws`) so a player sees the opponent's move and matches at once.
+3. **Live updates:** done for games with server-sent events (`GET /games/:id/stream`), which only
+   say that something changed. nginx should need no change (not yet tried): the response turns its buffering off, and a
+   comment every 20 s keeps the connection open. Still to do: matches in the lobby.
 4. **Notifications:** a `notify(player, event)` interface, no-op first.
 5. Later: ratings, optional Hive anchoring (seed-hash commit/reveal, results), moving login
    challenges into the store before running more than one instance, a limit so two players can't be

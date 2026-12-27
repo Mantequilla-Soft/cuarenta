@@ -38,6 +38,8 @@ export interface Phase {
   ops: Op[];
   /** Shown as a flourish when the phase starts. */
   banner?: string;
+  /** Cards outlined during the phase: the ones the opponent is about to take. */
+  highlight?: string[];
   /** Length of the phase: the end of its longest op. */
   ms: number;
 }
@@ -65,6 +67,12 @@ export interface PlanInput {
 export const TIMING = {
   play: 360,
   pause: 240,
+  /** The opponent's card: lifted out of the hand, held until `lead`, then flown to the table. */
+  lift: 160,
+  lead: 300,
+  oppPlay: 440,
+  /** Long enough to see which cards the opponent takes. */
+  oppPause: 480,
   sweep: 380,
   sweepStagger: 45,
   deal: 320,
@@ -72,6 +80,9 @@ export const TIMING = {
   fade: 180,
   settle: 280,
 } as const;
+
+/** How far the opponent's card comes out of the hand before it flies. */
+const LIFT = 22;
 
 /** Sprites that are scenery (deck and piles) rather than cards in play. */
 const STATIC = /^(deck|pile)/;
@@ -157,31 +168,43 @@ export function planChoreography(input: PlanInput): Phase[] {
   const nextIds = new Set(next.map((t) => t.id));
   const targetOf = new Map(next.map((t) => [t.id, t]));
 
-  // The opponent plays a card: it takes the place of the last back in their hand and turns over
-  // on its way to `to`. (After their last card, a new deal may bring the same back in again.)
-  const oppPlays = (card: string, to: Pt, opacity: number): Op[] => {
+  // The opponent plays a card. It takes the place of the last back in their hand, comes out a
+  // little and waits, so you see it coming, then turns over on its way to `to`. (After their
+  // last card, a new deal may bring the same back in again.)
+  const oppPlays = (card: string, to: Pt, opacity: number) => {
     const back = [...prev.keys()]
       .filter((id) => ANON_OPP.test(id))
       .sort()
       .pop();
     const from = (back && prev.get(back)) || geo.deck;
-    return [
+    push([
       {
         id: card,
         from: { x: from.x, y: from.y, opacity: 1, flip: 0 },
+        y: from.y + LIFT,
+        ms: TIMING.lift,
+      },
+      ...(back ? [{ id: back, opacity: 0, ms: 0 }] : []),
+    ]);
+    phases[phases.length - 1]!.ms = TIMING.lead;
+    push([
+      {
+        id: card,
         x: to.x,
         y: to.y,
         opacity,
         flip: 1,
-        ms: TIMING.play,
+        ms: TIMING.oppPlay,
         ease: 'inOut',
       },
-      ...(back ? [{ id: back, opacity: 0, ms: 0 }] : []),
-    ];
+    ]);
   };
-  const iPlay = (card: string, to: Pt, opacity: number): Op[] => [
-    { id: card, x: to.x, y: to.y, opacity, ms: TIMING.play, ease: 'inOut' },
-  ];
+  const plays = (by: Side, card: string, to: Pt, opacity: number) => {
+    if (by === 'opp') return oppPlays(card, to, opacity);
+    push([
+      { id: card, x: to.x, y: to.y, opacity, ms: TIMING.play, ease: 'inOut' },
+    ]);
+  };
 
   const consumed = new Set<number>();
   events.forEach((e, i) => {
@@ -190,12 +213,13 @@ export function planChoreography(input: PlanInput): Phase[] {
     if (e.type === 'drop') {
       const t = targetOf.get(e.card);
       const to = t ?? geo.table;
-      const play = e.by === 'opp' ? oppPlays : iPlay;
-      push(play(e.card, to, t?.opacity ?? 1));
+      plays(e.by, e.card, to, t?.opacity ?? 1);
     }
 
     if (e.type === 'soplo') {
       const pile = geo.pile[e.by];
+      if (e.by === 'opp' && e.cards.length > 0)
+        phases.push({ ops: [], ms: TIMING.oppPause, highlight: e.cards });
       push(
         e.cards.map((id, k) => sweepTo(pile, id, k)),
         `${e.by === 'opp' ? 'Opponent · ' : ''}Soplo!`
@@ -223,12 +247,17 @@ export function planChoreography(input: PlanInput): Phase[] {
         : geo.deck;
 
       // 1. the played card goes to the cards it takes
-      push((e.by === 'opp' ? oppPlays : iPlay)(e.card, landing, 1));
+      plays(e.by, e.card, landing, 1);
       // 2. a beat, with a pop when it scored
       push(
         [{ id: e.card, pulse: banner ? 1.25 : 1.1, ms: TIMING.pause }],
         banner
       );
+      if (e.by === 'opp') {
+        const beat = phases[phases.length - 1]!;
+        beat.ms = TIMING.oppPause;
+        beat.highlight = e.captured;
+      }
       // 3. everything sweeps to the capturer's pile
       const pile = geo.pile[e.by];
       push([e.card, ...e.captured].map((id, k) => sweepTo(pile, id, k)));

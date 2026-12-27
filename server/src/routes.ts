@@ -2,7 +2,7 @@ import { type Authenticator, AuthError, parseAccount } from './auth';
 import type { LobbyService } from './lobby';
 import { type GameService, ServiceError } from './service';
 import type { WireAction } from './match';
-import { ok, publicRoute, userRoute, type Route } from './router';
+import { ok, publicRoute, stream, userRoute, type Route } from './router';
 
 const asObject = (body: unknown): Record<string, unknown> => {
   if (typeof body !== 'object' || body === null || Array.isArray(body)) {
@@ -55,6 +55,9 @@ function parseAfter(raw: string | null): number | undefined {
   return Number(raw);
 }
 
+/** Streams one account may hold open at once: a few devices, and connections not yet noticed dead. */
+const MAX_STREAMS = 6;
+
 /**
  * Every route the server has. Routes are authenticated unless marked public, and an
  * authenticated handler is told who is calling by the dispatcher, never by the request.
@@ -65,6 +68,7 @@ export function buildRoutes(deps: {
   lobby: LobbyService;
 }): Route[] {
   const { auth, games, lobby } = deps;
+  const open = new Map<string, number>();
   return [
     publicRoute('GET', '/health', () => ok({ ok: true })),
 
@@ -97,6 +101,23 @@ export function buildRoutes(deps: {
     userRoute('GET', '/games/:id/updates', ({ username, params, query }) =>
       ok(games.updates(params.id!, username, parseAfter(query.get('after'))))
     ),
+    // An event says only that the game changed; the client then asks for `updates`. So there is
+    // one place that decides what a player may see, and a missed event costs nothing.
+    userRoute('GET', '/games/:id/stream', ({ username, params }) => {
+      games.get(params.id!, username); // not your game: 404 before anything is opened
+      if ((open.get(username) ?? 0) >= MAX_STREAMS)
+        throw new ServiceError('limit_reached', 'too many open streams');
+      return stream((send) => {
+        const unwatch = games.watch(params.id!, username, send);
+        open.set(username, (open.get(username) ?? 0) + 1);
+        return () => {
+          unwatch();
+          const left = open.get(username)! - 1;
+          if (left > 0) open.set(username, left);
+          else open.delete(username);
+        };
+      });
+    }),
     userRoute('POST', '/games/:id/actions', ({ username, params, req }) =>
       ok(games.submit(params.id!, username, parseAction(req.body)))
     ),
