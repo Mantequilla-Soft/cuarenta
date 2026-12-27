@@ -34,10 +34,26 @@ export interface Op {
   ease?: Ease;
 }
 
+/** What a finished round was worth. */
+export interface Tally {
+  cards: Record<Side, number>;
+  /** Points for having taken most cards. */
+  bonus: Record<Side, number>;
+  /** Everything scored during the round; missing if we did not see it start. */
+  added?: Record<Side, number>;
+  scores: Record<Side, number>;
+}
+
 export interface Phase {
   ops: Op[];
   /** Shown as a flourish when the phase starts. */
   banner?: string;
+  /** Whose doing the banner announces; it is shown on their side of the table. */
+  by?: Side;
+  /** Points that side scores as the phase starts. */
+  points?: number;
+  /** Shown from this phase until one without a tally starts. */
+  tally?: Tally;
   /** Cards outlined during the phase: the ones the opponent is about to take. */
   highlight?: string[];
   /** Length of the phase: the end of its longest op. */
@@ -60,6 +76,12 @@ export interface PlanInput {
   geo: Geometry;
   /** Cards each side had taken before this update; tells who gets a round's leftovers. */
   captured?: Record<Side, number>;
+  /** The scores around this update, and when the round started, to tell what was scored. */
+  scores?: {
+    before: Record<Side, number>;
+    after: Record<Side, number>;
+    roundStart?: Record<Side, number>;
+  };
   /** False snaps everything into place with no animation (resize, missed updates). */
   animate: boolean;
 }
@@ -79,6 +101,10 @@ export const TIMING = {
   dealStagger: 70,
   fade: 180,
   settle: 280,
+  /** An announcement with no move of its own, e.g. a ronda. */
+  announce: 700,
+  /** The least time the round's tally stays up; the next deal may follow at once. */
+  tally: 2800,
 } as const;
 
 /** How far the opponent's card comes out of the hand before it flies. */
@@ -111,8 +137,10 @@ const sweepTo = (pile: Pt, id: string, k: number): Op => ({
   ease: 'in',
 });
 
-const bannerText = (e: Extract<SnapshotEvent, { type: 'caida' | 'limpia' }>) =>
-  `${e.by === 'opp' ? 'Opponent · ' : ''}${e.type === 'caida' ? 'Caída' : 'Limpia'} +${e.points}`;
+const who = (by: Side) => (by === 'opp' ? 'Opponent · ' : '');
+
+const pointsText = (e: Extract<SnapshotEvent, { type: 'caida' | 'limpia' }>) =>
+  `${e.type === 'caida' ? 'Caída' : 'Limpia'} +${e.points}`;
 
 /** At the end of a round the cards left on the table go to one side: the one that gained them. */
 function leftoverSide(
@@ -128,6 +156,32 @@ function leftoverSide(
   }
   if (end.cardCounts.me > taken.me) return 'me';
   return end.cardCounts.opp > taken.opp ? 'opp' : null;
+}
+
+/** What the round was worth, from its last update. */
+export function roundTally(
+  events: readonly SnapshotEvent[],
+  { before, after, roundStart }: NonNullable<PlanInput['scores']>
+): Tally | null {
+  const end = events.find((e) => e.type === 'roundEnd');
+  if (end?.type !== 'roundEnd') return null;
+  // Whatever was not scored by the last move itself came from the cards.
+  const bonus = { me: after.me - before.me, opp: after.opp - before.opp };
+  for (const e of events)
+    if (e.type === 'caida' || e.type === 'limpia') bonus[e.by] -= e.points;
+  return {
+    cards: end.cardCounts,
+    bonus,
+    scores: after,
+    ...(roundStart
+      ? {
+          added: {
+            me: after.me - roundStart.me,
+            opp: after.opp - roundStart.opp,
+          },
+        }
+      : {}),
+  };
 }
 
 export function planChoreography(input: PlanInput): Phase[] {
@@ -149,6 +203,15 @@ export function planChoreography(input: PlanInput): Phase[] {
     phases.push(phaseOf(ops, banner));
     record(ops);
   };
+  /** A banner that is not part of a move. */
+  const announce = (text: string, by?: Side, points?: number) =>
+    phases.push({
+      ops: [],
+      ms: TIMING.announce,
+      banner: text,
+      ...(by ? { by } : {}),
+      ...(points ? { points } : {}),
+    });
 
   if (!animate) {
     const ops: Op[] = next.map((t) => ({
@@ -222,8 +285,9 @@ export function planChoreography(input: PlanInput): Phase[] {
         phases.push({ ops: [], ms: TIMING.oppPause, highlight: e.cards });
       push(
         e.cards.map((id, k) => sweepTo(pile, id, k)),
-        `${e.by === 'opp' ? 'Opponent · ' : ''}Soplo!`
+        `${who(e.by)}Soplo!`
       );
+      phases[phases.length - 1]!.by = e.by;
     }
 
     if (e.type === 'capture') {
@@ -239,7 +303,9 @@ export function planChoreography(input: PlanInput): Phase[] {
         );
       flourish.forEach((x) => consumed.add(x.j));
       const banner =
-        flourish.map((x) => bannerText(x.ev)).join(' · ') || undefined;
+        flourish.length > 0
+          ? who(e.by) + flourish.map((x) => pointsText(x.ev)).join(' · ')
+          : undefined;
 
       const first = e.captured.map((id) => sim.get(id)).find(Boolean);
       const landing: Pt = first
@@ -253,8 +319,12 @@ export function planChoreography(input: PlanInput): Phase[] {
         [{ id: e.card, pulse: banner ? 1.25 : 1.1, ms: TIMING.pause }],
         banner
       );
+      const beat = phases[phases.length - 1]!;
+      if (banner) {
+        beat.by = e.by;
+        beat.points = flourish.reduce((n, x) => n + x.ev.points, 0);
+      }
       if (e.by === 'opp') {
-        const beat = phases[phases.length - 1]!;
         beat.ms = TIMING.oppPause;
         beat.highlight = e.captured;
       }
@@ -334,20 +404,29 @@ export function planChoreography(input: PlanInput): Phase[] {
     );
   }
 
+  const tally = input.scores ? roundTally(events, input.scores) : null;
   events.forEach((e, i) => {
     if (e.type === 'ronda')
-      push([], `${e.by === 'opp' ? 'Opponent · ' : ''}Ronda +${e.points}`);
+      announce(`${who(e.by)}Ronda +${e.points}`, e.by, e.points);
     // A limpia that no capture claimed: the soplo that swept the table.
     if (e.type === 'limpia' && !consumed.has(i))
-      push([], `${e.by === 'opp' ? 'Opponent · ' : ''}Limpia +${e.points}`);
+      announce(`${who(e.by)}Limpia +${e.points}`, e.by, e.points);
     if (e.type === 'rondaCaida')
-      push([], `${e.by === 'opp' ? 'Opponent · ' : ''}Caída on a ronda!`);
-    if (e.type === 'blocked')
-      push([], `${e.by === 'opp' ? 'Opponent · ' : ''}On 38: no points`);
-    if (e.type === 'roundEnd') push([], 'Round over');
+      announce(`${who(e.by)}Caída on a ronda!`, e.by);
+    if (e.type === 'blocked') announce(`${who(e.by)}On 38: no points`, e.by);
+    if (e.type === 'roundEnd' && !tally) announce('Round over');
     if (e.type === 'gameOver')
-      push([], e.winner === 'me' ? 'You win!' : 'Opponent wins');
+      announce(e.winner === 'me' ? 'You win!' : 'Opponent wins');
   });
+  if (tally) {
+    const best = (['me', 'opp'] as const).find((side) => tally.bonus[side] > 0);
+    phases.push({
+      ops: [],
+      ms: TIMING.tally,
+      tally,
+      ...(best ? { by: best, points: tally.bonus[best] } : {}),
+    });
+  }
 
   return phases;
 }

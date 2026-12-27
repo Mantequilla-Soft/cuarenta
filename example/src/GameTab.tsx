@@ -18,9 +18,6 @@ export default function GameTab() {
       <View style={styles.footer}>
         {betweenRounds && snapshot && (
           <>
-            <Text style={styles.over}>
-              Round {snapshot.round} over · {scores}
-            </Text>
             <Pressable style={styles.btn} onPress={nextRound}>
               <Text style={styles.btnText}>
                 Deal round {snapshot.round + 1} · {firstNext} play
