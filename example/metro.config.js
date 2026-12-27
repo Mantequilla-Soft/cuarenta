@@ -16,4 +16,13 @@ const config = withMetroConfig(getDefaultConfig(__dirname), {
   conditions: ['cuarenta-source'],
 });
 
+// Native build output (Gradle/Xcode) is never JS Metro needs. Without
+// watchman, Metro's fallback watcher crashes when those folders churn
+// during a native build, so keep it out of them entirely.
+config.resolver.blockList = [
+  ...[config.resolver.blockList].flat().filter(Boolean),
+  /[/\\](android|ios)[/\\]build[/\\].*/,
+  /[/\\]\.cxx[/\\].*/,
+];
+
 module.exports = config;
